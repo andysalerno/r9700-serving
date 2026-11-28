@@ -193,6 +193,13 @@ explain it; decode includes DSpark (about 2.2 tokens accepted per step).
 
 Settings that matter on these GPUs:
 
+- `GPU_MAX_HW_QUEUES=1` puts each worker's HIP streams on one hardware
+  queue. With HIP's default of several queues, decode fell at random into a
+  mode ~1.6x slower (each small kernel and each wait on the MoE routing side
+  stream took longer), for seconds to hours: after startup, after idle, after
+  a long prefill. Clocks, power profiles, ASPM, temperatures and CPU placement
+  were the same in both modes. With one queue no run went slow, and decode is
+  3-6% faster than the old fast mode; prefill is unchanged.
 - `NCCL_CUMEM_ENABLE=1` and `NCCL_GRAPH_REGISTER=0` replace
   `NCCL_P2P_DISABLE=1`. Legacy HIP IPC handles fail between the two R9700s,
   which is why P2P was disabled; RCCL's cuMem path gives PCIe peer-to-peer
@@ -227,9 +234,6 @@ does: one context token per 40x40-pixel cell, so a 4096x4096 image takes
 10,609 tokens. The model card asks for each dimension between 40 and 4096
 pixels; images up to that many tokens are accepted, larger ones are rejected.
 
-Decode runs slower (~35 tok/s for one request) for the first 20-60 s of
-generation after the GPUs have been idle, then reaches full speed; benchmark
-after a warmup.
 
 ## Archived approach
 

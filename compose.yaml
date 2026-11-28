@@ -76,6 +76,10 @@ services:
       # by default under /tmp in the container; keep it on the mounted host
       # cache so compiled kernels survive restarts.
       - TORCHINDUCTOR_CACHE_DIR=/root/.cache/torchinductor
+      # One hardware queue per process: with HIP's default of several, decode
+      # randomly fell into a ~1.6x slower mode (small kernels and cross-queue
+      # waits slowed) for seconds to hours, e.g. after startup or idle.
+      - GPU_MAX_HW_QUEUES=1
     # A 778,240-token context fits with the DSpark draft at 2048-token prefill
     # chunks (1024 fits more but prefills 7-10% slower at 8-32K); three draft
     # tokens are the fastest on two R9700s (the checkpoint's block drafts up to
