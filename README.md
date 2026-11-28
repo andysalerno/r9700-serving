@@ -53,7 +53,7 @@ Build versions and source revisions are pinned in `env/env.fullbuild`. The
 build uses `Dockerfile.fullbuild` to install the pinned PyTorch/ROCm stack and
 compile Flash Attention, AITER, and vLLM for `gfx1201`.
 
-The dependency pins were reviewed on 2026-11-22:
+The dependency pins were reviewed on 2026-11-28:
 
 | Component | Pin |
 |---|---|
@@ -62,7 +62,7 @@ The dependency pins were reviewed on 2026-11-22:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.30`](https://github.com/ROCm/aiter/commit/77ba72b7061a3c76c4f726a50e8edfd2fe2a80e7), the latest release and tip of the `release/v0.1.30` line |
 | Flash Attention | [`aae6770da7df`](https://github.com/ROCm/flash-attention/commit/aae6770da7dfd2bafd57d2d0ee3d1428b62f4334), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`9c63eba43c9f`](https://github.com/andysalerno/vllm/commit/9c63eba43c9f368ab6b85aec7d4041dfbbcf454e) on `andysalerno/vllm` branch `inkling2-rdna4`, packaged as `0.35.0.dev0+g9c63eba43c9f.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
+| vLLM | [`7b2dbc4eb62c`](https://github.com/andysalerno/vllm/commit/7b2dbc4eb62cb99935e4ee3a1adf8a3432880750) on `andysalerno/vllm` branch `inkling2-rdna4`, packaged as `0.35.0.dev0+g7b2dbc4eb62c.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:3cb93a2a3f53aacf0927f4bfd3114a2eccfefb8e417a6b042f755b42253d2c30` |
 
 ### Updating the fullbuild pins
@@ -167,7 +167,7 @@ The Hugging Face model cache is intentionally preserved.
 
 vLLM releases run Inkling 2 Mini on NVIDIA only. The image builds vLLM from
 [`andysalerno/vllm` branch `inkling2-rdna4`](https://github.com/andysalerno/vllm/tree/inkling2-rdna4):
-vLLM main of 2026-11-25 with the open ROCm Inkling 2 port
+vLLM main of 2026-11-28 with the open ROCm Inkling 2 port
 ([vllm-project/vllm#67685](https://github.com/vllm-project/vllm/pull/67685),
 written for MI300/MI355), extended to RDNA4, the looped layers of Inkling 2 Mini,
 its NVFP4 experts, and its bundled DSpark draft. The changes are Python and
@@ -175,18 +175,19 @@ Triton only. It serves Thinking Machines' checkpoint as published (NVFP4 and
 MXFP8 experts); the expert GEMMs decode those weights exactly and keep the
 activations in bf16.
 
-The service runs tensor parallelism over both GPUs with a 778,240-token
+The service runs tensor parallelism over both GPUs with a 786,432-token
 context and DSpark speculative decoding with three draft tokens.
 
 | Measurement (2x R9700, TP=2) | Result |
 |---|---|
-| Wikitext-2 perplexity (32x1024 windows) | 7.438 (top-1 agreement 0.976), vs 7.437 for a Hugging Face bf16 reference |
+| Wikitext-2 perplexity (32x1024 windows) | 7.438 (top-1 agreement 0.976 with a Hugging Face bf16 reference, which gives 7.437) |
 | Needle retrieval | passes at 553,873 tokens (30% and 80% depth) and 738,495 tokens (50%) |
-| Prefill | ~3,500 tok/s at 64K, ~3,000 tok/s at 128K |
-| Decode, chat, 1 / 2 / 4 requests | ~93 / 150 / 228 tok/s (aggregate) |
-| Decode without DSpark, 1 / 2 / 4 requests | ~64 / 111 / 172 tok/s |
-| 261,386-token prompt, 1 request | prefill 2,148 tok/s (122 s to first token), decode ~50-59 tok/s |
-| 523,405-token prompt, 1 request | prefill 1,464 tok/s (358 s to first token), decode ~35 tok/s |
+| Prefill | ~4,200 tok/s at 8K, ~3,600 tok/s at 64K, ~3,000 tok/s at 128K |
+| Decode, chat, 1 / 2 / 4 requests | ~94 / 151 / 229 tok/s (aggregate) |
+| Decode without DSpark, 1 / 2 / 4 requests | ~64 / 111 / 172 tok/s (measured before `GPU_MAX_HW_QUEUES=1`) |
+| 261,386-token prompt, 1 request | prefill 2,151 tok/s (122 s to first token), decode 78 tok/s |
+| 523,432-token prompt, 1 request | prefill 1,461 tok/s (358 s to first token), decode 52 tok/s |
+| 779,755-token prompt, 1 request | prefill 1,110 tok/s (702 s to first token), decode 46 tok/s |
 
 The long-context rows use real source code as the prompt with a request to
 explain it; decode includes DSpark (about 2.2 tokens accepted per step).
@@ -204,8 +205,8 @@ Settings that matter on these GPUs:
   `NCCL_P2P_DISABLE=1`. Legacy HIP IPC handles fail between the two R9700s,
   which is why P2P was disabled; RCCL's cuMem path gives PCIe peer-to-peer
   instead, and graph buffer registration must be off for CUDA graph capture.
-- `--max-num-batched-tokens 2048` with DSpark leaves a 784K-token KV cache
-  (778,240-token context). 1024 frees more for the KV cache but prefills 7-10%
+- `--max-num-batched-tokens 2048` with DSpark leaves a 796K-token KV cache
+  (786,432-token context). 1024 frees more for the KV cache but prefills 7-10%
   slower at 8-32K tokens.
 - The short-conv state (six wide cache groups) backs only each prefill
   chunk's tail, since the convolutions read just the positions before a step;

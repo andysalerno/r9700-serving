@@ -16,9 +16,9 @@ start) and the hit-vs-no-cache quality have been verified.
 - [ ] **Images with prefix-cache hits.** Check that a cached prefix containing
   an image gives the same output as recomputing it, and that a different image
   at the same position doesn't hit the cache.
-- [ ] **Perplexity on the current build.** Rerun the Wikitext-2 perplexity
-  check (last measured at 7.438, vs 7.437 for the Hugging Face bf16
-  reference) after the conv-state cache changes. Needs the service stopped.
+- [x] **Perplexity on the current build.** 7.4381 (top-1 agreement 0.9761
+  with the Hugging Face bf16 reference) on vLLM 7b2dbc4eb, identical to the
+  build before the conv-state cache changes.
 
 Performance:
 
