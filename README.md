@@ -183,7 +183,7 @@ context and DSpark speculative decoding with three draft tokens.
 | Wikitext-2 perplexity (32x1024 windows) | 7.438 (top-1 agreement 0.976), vs 7.437 for a Hugging Face bf16 reference |
 | Needle retrieval | passes at 553,873 tokens (30% and 80% depth) and 738,495 tokens (50%) |
 | Prefill | ~3,500 tok/s at 64K, ~3,000 tok/s at 128K |
-| Decode, chat, 1 / 2 / 4 requests | ~87 / 142 / 210 tok/s (aggregate) |
+| Decode, chat, 1 / 2 / 4 requests | ~93 / 150 / 228 tok/s (aggregate) |
 | Decode without DSpark, 1 / 2 / 4 requests | ~64 / 111 / 172 tok/s |
 | 261,386-token prompt, 1 request | prefill 2,148 tok/s (122 s to first token), decode ~50-59 tok/s |
 | 523,405-token prompt, 1 request | prefill 1,464 tok/s (358 s to first token), decode ~35 tok/s |
@@ -199,7 +199,7 @@ Settings that matter on these GPUs:
   stream took longer), for seconds to hours: after startup, after idle, after
   a long prefill. Clocks, power profiles, ASPM, temperatures and CPU placement
   were the same in both modes. With one queue no run went slow, and decode is
-  3-6% faster than the old fast mode; prefill is unchanged.
+  4-7% faster than the old fast mode (22.1 vs 23.5 ms per step); prefill is unchanged.
 - `NCCL_CUMEM_ENABLE=1` and `NCCL_GRAPH_REGISTER=0` replace
   `NCCL_P2P_DISABLE=1`. Legacy HIP IPC handles fail between the two R9700s,
   which is why P2P was disabled; RCCL's cuMem path gives PCIe peer-to-peer
