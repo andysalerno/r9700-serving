@@ -229,6 +229,16 @@ Settings that matter on these GPUs:
   this host. Unpinned, decode at four requests drops to ~160 tok/s; adjust or
   remove it on other CPUs.
 
+To check that a running service is configured for full speed, run
+`just check`. It confirms `GPU_MAX_HW_QUEUES=1` in the container and times a
+short greedy chat request: one request should take ~22 ms per decode step at
+full clocks (slow mode is ~37 ms). The GPUs' power settings don't affect this:
+the driver defaults work, and so does the COMPUTE power profile
+(`pp_power_profile_mode` 5). If decode is slow with the variable set, check the
+clocks under load with `grep '\*' /sys/class/drm/card{0,1}/device/pp_dpm_sclk`
+(~3.3 GHz expected); a leftover `profile_peak` performance level caps them at
+~2.3 GHz until it is set back to `auto` or the host reboots.
+
 Images are encoded at native resolution, as Thinking Machines' processor
 does: one context token per 40x40-pixel cell, so a 4096x4096 image takes
 10,609 tokens. The model card asks for each dimension between 40 and 4096
