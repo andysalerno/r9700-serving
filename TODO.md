@@ -19,6 +19,14 @@ start) and the hit-vs-no-cache quality have been verified.
 - [x] **Perplexity on the current build.** 7.4381 (top-1 agreement 0.9761
   with the Hugging Face bf16 reference) on vLLM 7b2dbc4eb, identical to the
   build before the conv-state cache changes.
+- [ ] **`tool_choice="required"` and named tool choices are not enforced.**
+  Upstream's Inkling parser sets `supports_required_and_named = False` and has
+  a TODO to constrain them (`vllm/parser/inkling.py`), so they behave like
+  `"auto"`: with only `get_weather` defined, `"required"` produced a call to a
+  nonexistent `get_time` for "Hi there!", and no call at all (all reasoning,
+  600-token limit) for "Hello". Same on NVIDIA; no upstream issue or PR as of
+  2026-12-02. Fix: a structural tag forcing a tool-call block with one of the
+  request's tool names (as `adjust_request` already does for JSON formats).
 
 Performance:
 

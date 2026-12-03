@@ -62,7 +62,7 @@ The dependency pins were reviewed on 2026-11-28:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.30`](https://github.com/ROCm/aiter/commit/77ba72b7061a3c76c4f726a50e8edfd2fe2a80e7), the latest release and tip of the `release/v0.1.30` line |
 | Flash Attention | [`aae6770da7df`](https://github.com/ROCm/flash-attention/commit/aae6770da7dfd2bafd57d2d0ee3d1428b62f4334), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`7b2dbc4eb62c`](https://github.com/andysalerno/vllm/commit/7b2dbc4eb62cb99935e4ee3a1adf8a3432880750) on `andysalerno/vllm` branch `inkling2-rdna4`, packaged as `0.35.0.dev0+g7b2dbc4eb62c.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
+| vLLM | [`5a08f488efda`](https://github.com/andysalerno/vllm/commit/5a08f488efdaa3064967b0aacad53b9e41288f32) on `andysalerno/vllm` branch `inkling2-rdna4`, packaged as `0.35.0.dev0+g5a08f488efda.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:3cb93a2a3f53aacf0927f4bfd3114a2eccfefb8e417a6b042f755b42253d2c30` |
 
 ### Updating the fullbuild pins
@@ -180,10 +180,10 @@ context and DSpark speculative decoding with three draft tokens.
 
 | Measurement (2x R9700, TP=2) | Result |
 |---|---|
-| Wikitext-2 perplexity (32x1024 windows) | 7.438 (top-1 agreement 0.976 with a Hugging Face bf16 reference, which gives 7.437) |
+| Wikitext-2 perplexity (32x1024 windows) | 7.433 (top-1 agreement 0.977 with a Hugging Face bf16 reference, which gives 7.437) |
 | Needle retrieval | passes at 553,873 tokens (30% and 80% depth) and 738,495 tokens (50%) |
-| Prefill | ~4,200 tok/s at 8K, ~3,600 tok/s at 64K, ~3,000 tok/s at 128K |
-| Decode, chat, 1 / 2 / 4 requests | ~94 / 151 / 229 tok/s (aggregate) |
+| Prefill | ~4,600 tok/s at 8K, ~3,850 tok/s at 64K, ~3,000 tok/s at 128K (64K and below measured with both GPUs at PCIe 5.0 x8; ~7% lower when GPU1's link trains at 4.0) |
+| Decode, chat, 1 / 2 / 4 requests | ~95 / 155 / 230 tok/s (aggregate) |
 | Decode without DSpark, 1 / 2 / 4 requests | ~64 / 111 / 172 tok/s (measured before `GPU_MAX_HW_QUEUES=1`) |
 | 261,386-token prompt, 1 request | prefill 2,151 tok/s (122 s to first token), decode 78 tok/s |
 | 523,432-token prompt, 1 request | prefill 1,461 tok/s (358 s to first token), decode 52 tok/s |
