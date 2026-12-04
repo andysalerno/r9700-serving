@@ -240,6 +240,25 @@ clocks under load with `grep '\*' /sys/class/drm/card{0,1}/device/pp_dpm_sclk`
 (~3.3 GHz expected); a leftover `profile_peak` performance level caps them at
 ~2.3 GHz until it is set back to `auto` or the host reboots.
 
+#### PCIe link speed
+
+`just check` also samples both GPUs' PCIe links while it decodes and flags any
+below 32 GT/s. Both GPU slots train at PCIe 5.0 x8 at every boot (the kernel
+log's "available PCIe bandwidth" lines). The GPU's power management then
+switches the link between its levels at run time (`pp_dpm_pcie`: 2.5, 16 and
+32 GT/s), and once GPU1 stayed at the 16 GT/s level for days, even under full
+load, costing ~7% of prefill; decode was not measurably affected. On RDNA4
+(`smu_v14_0_2`) writes to `pp_dpm_pcie` are accepted and ignored, so the link
+level cannot be pinned from sysfs. Clearing the PCIe DPM bit (0x4) of
+`amdgpu.ppfeaturemask` makes the driver set every link level to the slot's
+maximum, so no 16 GT/s level remains:
+
+```bash
+sudo sed -i 's/amdgpu.ras_enable=0/amdgpu.ras_enable=0 amdgpu.ppfeaturemask=0xfff7bffb/' /etc/default/grub
+sudo grub2-mkconfig -o /boot/grub2/grub.cfg   # then reboot
+cat /sys/class/drm/card{0,1}/device/pp_dpm_pcie   # every level 32.0GT/s
+```
+
 Images are encoded at native resolution, as Thinking Machines' processor
 does: one context token per 40x40-pixel cell, so a 4096x4096 image takes
 10,609 tokens. The model card asks for each dimension between 40 and 4096

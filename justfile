@@ -36,13 +36,25 @@ logs:
 
 down:
     podman compose --env-file env/env.fullbuild down
-# Check that the running Inkling 2 Mini service is at full decode speed.
+# Check that the running Inkling 2 Mini service is at full decode speed and
+# both GPU slots run at PCIe 5.0 (32 GT/s) while it decodes.
 check:
     #!/usr/bin/env python3
-    import json, re, subprocess, time, urllib.request
+    import glob, json, os, re, subprocess, threading, time, urllib.request
     URL = "http://localhost:8000"
     q = subprocess.run(["podman", "exec", "vllm", "printenv", "GPU_MAX_HW_QUEUES"], capture_output=True, text=True).stdout.strip()
     print(f"GPU_MAX_HW_QUEUES: {q or 'unset'} ({'ok' if q == '1' else 'expected 1'})")
+    cards = [os.path.dirname(os.path.dirname(p)) for p in sorted(glob.glob("/sys/class/drm/card[0-9]*/device/vendor"))
+             if open(p).read().strip() == "0x1002" and open(os.path.dirname(p) + "/device").read().strip() == "0x7551"]
+    def slot_port(card):
+        # The CPU root port at the top of the card's PCI path: its link is the physical slot.
+        parts = os.path.realpath(card + "/device").split("/")
+        return "/".join(parts[:parts.index(next(x for x in parts if x.startswith("pci0000"))) + 2])
+    def gts(path):
+        return float(open(path + "/current_link_speed").read().split()[0])
+    def dpm(card):
+        return float(next(l for l in open(card + "/device/pp_dpm_pcie") if "*" in l).split(":")[1].split("GT/s")[0])
+    samples = {c: [] for c in cards}
     def steps():
         t = urllib.request.urlopen(URL + "/metrics").read().decode()
         return sum(float(x) for x in re.findall(r"^vllm:spec_decode_num_drafts_total(?:{[^}]*})? ([0-9.e+]+)$", t, re.M))
@@ -50,9 +62,22 @@ check:
             "chat_template_kwargs": {"reasoning_effort": "low"},
             "messages": [{"role": "user", "content": "Explain how a CPU cache hierarchy works, including L1/L2/L3, associativity, and coherence protocols."}]}
     for i in range(2):  # the first request may compile kernels or wake the GPUs
+        done = threading.Event()
+        def sample():
+            while not done.wait(0.2):
+                for c in cards:
+                    samples[c].append((dpm(c), gts(slot_port(c))))
+        th = threading.Thread(target=sample)
         s0, t = steps(), time.time()
+        if i: th.start()
         urllib.request.urlopen(urllib.request.Request(URL + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})).read()
         ms = (time.time() - t) / (steps() - s0) * 1000
+        done.set()
+        if i: th.join()
     print(f"decode: {ms:.1f} ms per step ({'ok' if ms < 25 else 'slow: expected ~22'})")
-    for c in (0, 1):
-        print(f"card{c}: {open(f'/sys/class/drm/card{c}/device/power_dpm_force_performance_level').read().strip()}")
+    for c in cards:
+        name = os.path.basename(c)
+        level = open(c + "/device/power_dpm_force_performance_level").read().strip()
+        low = min(min(d, g) for d, g in samples[c])
+        print(f"{name}: {level}; PCIe during decode: {low:g} GT/s at lowest over {len(samples[c])} samples "
+              f"({'ok' if low >= 32 else 'below Gen5: expected 32 (see README, PCIe link speed)'})")
