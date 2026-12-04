@@ -13,6 +13,12 @@ start) and the hit-vs-no-cache quality have been verified.
 - [ ] **Outputs under concurrency.** At 2-4 concurrent requests, compare
   outputs (with prefix-cache hits and DSpark) against the same requests run
   alone; expect identical greedy text or only batch-shape rounding differences.
+  Partly done (2026-12-03, without prefix hits): greedy outputs at 2-4
+  requests are coherent and repeat exactly across trials, and diverge from
+  the single-request text after 56-919 characters (batch-shape rounding).
+  Three requests run in the 4-request CUDA graph with one padding row and
+  match the first three rows at four requests exactly, so the padding row has
+  no effect.
 - [ ] **Images with prefix-cache hits.** Check that a cached prefix containing
   an image gives the same output as recomputing it, and that a different image
   at the same position doesn't hit the cache.
