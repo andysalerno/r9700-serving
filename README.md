@@ -256,8 +256,16 @@ maximum, so no 16 GT/s level remains:
 ```bash
 sudo sed -i 's/amdgpu.ras_enable=0/amdgpu.ras_enable=0 amdgpu.ppfeaturemask=0xfff7bffb/' /etc/default/grub
 sudo grub2-mkconfig -o /boot/grub2/grub.cfg   # then reboot
+cat /proc/cmdline | grep -o 'amdgpu.ppfeaturemask=[^ ]*'   # 0xfff7bffb
 cat /sys/class/drm/card{0,1}/device/pp_dpm_pcie   # every level 32.0GT/s
 ```
+
+This host has run with it since 2026-12-04. Idle draw with the model loaded is
+unchanged (13 W and 12 W per card), and decode, prefill and `just check` match
+the figures above. A GPU that is runtime-suspended reads "Device or resource
+busy" from these files until something uses it (e.g. `just up`). To undo,
+remove the parameter from `/etc/default/grub`, rerun `grub2-mkconfig`, and
+reboot.
 
 Images are encoded at native resolution, as Thinking Machines' processor
 does: one context token per 40x40-pixel cell, so a 4096x4096 image takes
