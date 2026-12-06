@@ -18,7 +18,12 @@ start) and the hit-vs-no-cache quality have been verified.
   the single-request text after 56-919 characters (batch-shape rounding).
   Three requests run in the 4-request CUDA graph with one padding row and
   match the first three rows at four requests exactly, so the padding row has
-  no effect.
+  no effect. With prefix hits (2026-12-06, offline with deterministic
+  batching): copies of one prompt that hit blocks filled in the same step
+  were not reproducible (logprobs off by up to 2.2); fixed in 8117a0250
+  (36/36 reproducible). Without hits, prefix caching on and off match
+  bit-exactly. Over HTTP, request arrival timing changes the batching, so
+  batched outputs vary run to run as expected.
 - [ ] **Images with prefix-cache hits.** Check that a cached prefix containing
   an image gives the same output as recomputing it, and that a different image
   at the same position doesn't hit the cache.
