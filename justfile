@@ -74,7 +74,7 @@ check:
         ms = (time.time() - t) / (steps() - s0) * 1000
         done.set()
         if i: th.join()
-    print(f"decode: {ms:.1f} ms per step ({'ok' if ms < 25 else 'slow: expected ~22'})")
+    print(f"decode: {ms:.1f} ms per step ({'ok' if ms < 25 else 'slow: expected ~21'})")
     for c in cards:
         name = os.path.basename(c)
         level = open(c + "/device/power_dpm_force_performance_level").read().strip()

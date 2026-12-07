@@ -62,7 +62,7 @@ The dependency pins were reviewed on 2026-11-28:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.30`](https://github.com/ROCm/aiter/commit/77ba72b7061a3c76c4f726a50e8edfd2fe2a80e7). Its `.post1`/`.post2` (2026-12-01/02) only add a ROCm 10.3 header path and gfx942 FlyDSL fixes, so the pin stays |
 | Flash Attention | [`aae6770da7df`](https://github.com/ROCm/flash-attention/commit/aae6770da7dfd2bafd57d2d0ee3d1428b62f4334), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`8117a0250a31`](https://github.com/andysalerno/vllm/commit/8117a0250a31cec28a4b5b90f69abbce60920696) on `andysalerno/vllm` branch `inkling2-rdna4`, packaged as `0.35.0.dev0+g8117a0250a31.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
+| vLLM | [`b21a7d660918`](https://github.com/andysalerno/vllm/commit/b21a7d660918aa6960f7b1cab981f98cf1506895) on `andysalerno/vllm` branch `inkling2-rdna4`, packaged as `0.35.0.dev0+gb21a7d660918.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:3cb93a2a3f53aacf0927f4bfd3114a2eccfefb8e417a6b042f755b42253d2c30` |
 
 ### Updating the fullbuild pins
@@ -235,7 +235,7 @@ Settings that matter on these GPUs:
 
 To check that a running service is configured for full speed, run
 `just check`. It confirms `GPU_MAX_HW_QUEUES=1` in the container and times a
-short greedy chat request: one request should take ~22 ms per decode step at
+short greedy chat request: one request should take ~21 ms per decode step at
 full clocks (slow mode is ~37 ms). The GPUs' power settings don't affect this:
 the driver defaults work, and so does the COMPUTE power profile
 (`pp_power_profile_mode` 5). If decode is slow with the variable set, check the
