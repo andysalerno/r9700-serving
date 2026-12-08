@@ -27,9 +27,9 @@ start) and the hit-vs-no-cache quality have been verified.
 - [ ] **Images with prefix-cache hits.** Check that a cached prefix containing
   an image gives the same output as recomputing it, and that a different image
   at the same position doesn't hit the cache.
-- [x] **Perplexity on the current build.** 7.4381 (top-1 agreement 0.9761
-  with the Hugging Face bf16 reference) on vLLM 7b2dbc4eb, identical to the
-  build before the conv-state cache changes.
+- [x] **Perplexity on the current build.** 7.4348 (top-1 agreement 0.9760
+  with the Hugging Face bf16 reference, 7.4366) on vLLM 98ba87d78 (v0.35.0
+  base), level with the earlier builds (7.4331-7.4381).
 - [ ] **`tool_choice="required"` and named tool choices are not enforced.**
   Upstream's Inkling parser sets `supports_required_and_named = False` and has
   a TODO to constrain them (`vllm/parser/inkling.py`), so they behave like
