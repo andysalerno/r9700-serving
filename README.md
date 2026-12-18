@@ -213,6 +213,13 @@ Settings that matter on these GPUs:
   a long prefill. Clocks, power profiles, ASPM, temperatures and CPU placement
   were the same in both modes. With one queue no run went slow, and decode is
   4-7% faster than the old fast mode (22.1 vs 23.5 ms per step); prefill is unchanged.
+- `HSA_TOOLS_DISABLE_REGISTER=1` stops an idle CPU burn. With ROCm 10's
+  rocprofiler registration on, one HIP runtime thread per worker polls an HSA
+  signal (`InterruptSignal::WaitRelaxed`) at 100% of a core from startup on,
+  even with no requests: two cores in all
+  ([ROCm/rocm-systems#12431](https://github.com/ROCm/rocm-systems/issues/12431),
+  open). With registration off, the idle service uses ~4% of one core; decode
+  and prefill are unchanged. `rocprofv3` records nothing while it is set.
 - `NCCL_CUMEM_ENABLE=1` and `NCCL_GRAPH_REGISTER=0` replace
   `NCCL_P2P_DISABLE=1`. Legacy HIP IPC handles fail between the two R9700s,
   which is why P2P was disabled; RCCL's cuMem path gives PCIe peer-to-peer
