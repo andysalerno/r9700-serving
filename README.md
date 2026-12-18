@@ -53,16 +53,16 @@ Build versions and source revisions are pinned in `env/env.fullbuild`. The
 build uses `Dockerfile.fullbuild` to install the pinned PyTorch/ROCm stack and
 compile Flash Attention, AITER, and vLLM for `gfx1201`.
 
-The dependency pins were reviewed on 2026-12-13:
+The dependency pins were reviewed on 2026-12-18:
 
 | Component | Pin |
 |---|---|
 | ROCm | `10.2.0-full` (still the latest ROCm 10 image), pinned by digest `sha256:21801c0ba1bc4aba31f81ab11fe576c43daa7f2c7f42bac7baaa4d2f75273f86` |
 | PyTorch / torchvision / torchaudio | `2.14.0` / `0.29.2` / `2.11.1`, all `+rocm10.2.0`, from [AMD's stable wheel index](https://stable.repo.amd.com/rocm/whl-next/) (still its newest builds that vLLM accepts) |
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
-| AITER | [`v0.1.31.post1`](https://github.com/ROCm/aiter/commit/42154d8ee0a79aebe95ca621e9dbeac515eb36d5), the latest release and vLLM `main`'s pin; it needs FlyDSL 0.5.5 |
+| AITER | [`v0.1.32`](https://github.com/ROCm/aiter/commit/3ac62c8c470be1bb19582c351044d36311e043cf), the latest release and vLLM `main`'s pin; it needs FlyDSL 0.5.5 |
 | Flash Attention | [`002acd59d115`](https://github.com/ROCm/flash-attention/commit/002acd59d1157adabcbee674b6fb7a08fe0cb449), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`d03bcbb38997`](https://github.com/andysalerno/vllm/commit/d03bcbb389970c05f2ab594e74414a1a43c018c7) on `andysalerno/vllm` branch `inkling2-rdna4`: vLLM main of 2026-12-13 ([`b859e6d01b31`](https://github.com/vllm-project/vllm/commit/b859e6d01b3101ced422c1fa5de7059c3beb8f3e)) plus the fork's unmerged Inkling 2 changes, packaged as `0.36.0.dev0+gd03bcbb38997.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
+| vLLM | [`398fba7f4716`](https://github.com/andysalerno/vllm/commit/398fba7f4716ae4e6a5ca8d8579514f7dd4673a2) on `andysalerno/vllm` branch `inkling2-rdna4`: vLLM main of 2026-12-18 ([`3555160adb5f`](https://github.com/vllm-project/vllm/commit/3555160adb5f0935c765a48379b08858b0d6c86e), after the `v0.36.0rc0` branch point) plus the fork's unmerged Inkling 2 changes, packaged as `0.37.0.dev0+g398fba7f4716.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:c955140f1fb68cd1d833c8e9f1beb813ab3fff244899e6eef688daa821f4f503` |
 
 ### Updating the fullbuild pins
@@ -74,9 +74,9 @@ The versions in `env/env.fullbuild` form two different kinds of constraints:
   in [AMD's ROCm wheel index](https://stable.repo.amd.com/rocm/whl-next/),
   including the `gfx1201` device wheel, rather than bumping any wheel alone.
   vLLM main declares PyTorch 2.14 in
-  [`CMakeLists.txt`](https://github.com/vllm-project/vllm/blob/b859e6d01b3101ced422c1fa5de7059c3beb8f3e/CMakeLists.txt)
+  [`CMakeLists.txt`](https://github.com/vllm-project/vllm/blob/3555160adb5f0935c765a48379b08858b0d6c86e/CMakeLists.txt)
   and requires exactly `torch == 2.14.0` in
-  [`pyproject.toml`](https://github.com/vllm-project/vllm/blob/b859e6d01b3101ced422c1fa5de7059c3beb8f3e/pyproject.toml),
+  [`pyproject.toml`](https://github.com/vllm-project/vllm/blob/3555160adb5f0935c765a48379b08858b0d6c86e/pyproject.toml),
   so keep PyTorch on 2.14.0 even though AMD also publishes 2.15 wheels.
   CMake warns rather than failing on a ROCm PyTorch version mismatch; the
   declared version is nevertheless the right starting point for this build.
@@ -84,11 +84,9 @@ The versions in `env/env.fullbuild` form two different kinds of constraints:
   ROCm 10.2 image and wheels. torchvision `0.29.2` and torchaudio `2.11.1` are
   AMD's newest ROCm 10.2 builds; both are Python-version-independent wheels
   that accept this PyTorch (`torch>=2.14.0` and `torch>=2.11`).
-  Upstream's [ROCm base Dockerfile](https://github.com/vllm-project/vllm/blob/b859e6d01b3101ced422c1fa5de7059c3beb8f3e/docker/Dockerfile.rocm_base)
-  still uses PyTorch 2.13 on ROCm 10.0, and its
-  [TheRock build requirements](https://github.com/vllm-project/vllm/blob/b859e6d01b3101ced422c1fa5de7059c3beb8f3e/requirements/build/rock.txt)
-  an older PyTorch 2.12 stack. Do not mix individual pins from those paths with
-  this ROCm 10.2 wheel stack. PyTorch's wheel metadata requires its exact Triton
+  Upstream's [ROCm base Dockerfile](https://github.com/vllm-project/vllm/blob/3555160adb5f0935c765a48379b08858b0d6c86e/docker/Dockerfile.rocm_base)
+  uses PyTorch 2.14 on ROCm 10.1. Do not mix individual pins from that path
+  with this ROCm 10.2 wheel stack. PyTorch's wheel metadata requires its exact Triton
   build: torch 2.14.0 on ROCm 10.2 requires Triton 3.9 (`0a6e13e6`), whereas
   upstream's ROCm base images still use the 3.8 commit (`669b31ac`).
 - **Review and rebuild independently:** AITER and Flash Attention are built
@@ -97,9 +95,9 @@ The versions in `env/env.fullbuild` form two different kinds of constraints:
   revisions are *not* guaranteed compatible: check their build requirements
   and GPU support, then rebuild the image and test inference before adopting
   them. AITER tracks its `release/*` branches rather than `main`; the current
-  pin is the published `v0.1.31.post1` release, which vLLM `main`'s ROCm base
-  Dockerfile also pins (v0.35.0 pins `v0.1.30.post2`).
-  vLLM's [ROCm runtime requirements](https://github.com/vllm-project/vllm/blob/b859e6d01b3101ced422c1fa5de7059c3beb8f3e/requirements/rocm.txt)
+  pin is the published `v0.1.32` release, which vLLM `main`'s ROCm base
+  Dockerfile also pins (v0.36.0rc0 pins `v0.1.31.post1`).
+  vLLM's [ROCm runtime requirements](https://github.com/vllm-project/vllm/blob/3555160adb5f0935c765a48379b08858b0d6c86e/requirements/rocm.txt)
   are copied from the selected vLLM source and installed at build time;
   preserve their own exact pins and paired-package constraints rather than
   overriding them independently.
@@ -170,7 +168,7 @@ built on this fork's port and on the MI300/MI355 port
 [#67685](https://github.com/vllm-project/vllm/pull/67685)) merged into main on
 2026-12-11 and is not in a release yet. The image builds vLLM from
 [`andysalerno/vllm` branch `inkling2-rdna4`](https://github.com/andysalerno/vllm/tree/inkling2-rdna4):
-vLLM main of 2026-12-13 plus changes upstream does not have:
+vLLM main of 2026-12-18 plus changes upstream does not have:
 
 - The tail-only short-conv state cache with prefix hits and shared-prefix
   junction caching (see the settings list below).
