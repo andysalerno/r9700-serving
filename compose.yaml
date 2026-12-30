@@ -113,6 +113,7 @@ services:
     depends_on:
       vllm:
         condition: service_healthy
+        restart: true
     ports:
       - "8001:3000"
     environment:

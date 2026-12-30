@@ -3,12 +3,14 @@
 Build and run vLLM from source for AMD Radeon AI PRO R9700 GPUs on ROCm 10. The
 default configuration targets two R9700s (`gfx1201`) and serves
 [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) through
-vLLM's OpenAI-compatible API, with Hugging Face Chat UI as a frontend.
+vLLM's OpenAI-compatible API, with Hugging Face Chat UI as a frontend. Switch to
+[Muse Glimmer 1.5 30B](#muse-glimmer-15-30b) on the same GPUs with `just up glimmer`.
 
 ## Requirements
 
 - Podman with `podman compose` (`docker compose` may work, but is untested)
-- [`just`](https://just.systems/)
+- [`just`](https://just.systems/) with argument pattern support (tested with 1.59)
+- Python 3.10+ for the host-side checks
 - One or more R9700 GPUs; the included configuration assumes two
 - A ROCm 10-compatible host AMDGPU driver; see AMD's
   [ROCm compatibility matrix](https://rocm.docs.amd.com/en/docs-10.2.0/compatibility/compatibility-matrix.html)
@@ -21,8 +23,9 @@ The `justfile` provides the complete workflow:
 # Optionally build localhost/vllm-fullbuild:$VLLM_IMAGE_TAG ahead of time.
 just build
 
-# Build the pinned image, start vLLM and Chat UI, and wait for readiness.
-just up
+# Start one model and Chat UI, or switch models. Wait for readiness.
+just up             # Inkling (same as just up inkling)
+just up glimmer     # Muse Glimmer 1.5 30B
 
 # Follow service logs.
 just logs
@@ -34,6 +37,10 @@ just down
 The vLLM OpenAI-compatible API is available at
 `http://localhost:8000/v1`, and Chat UI is available at
 `http://localhost:8001`.
+
+Both profiles use both cards. Switching replaces the backend, so finish
+in-flight requests first. Use `inkling-2-mini` or `muse-glimmer-1.5` as the
+API model ID. `just logs` and `just down` work for either profile.
 
 `just up` always builds with the current pins (reusing unchanged build layers)
 instead of reusing an old `latest` image. The custom vLLM image is tagged with
@@ -134,7 +141,7 @@ version and `VLLM_IMAGE_TAG` the local image tag. Keep them aligned when
 upgrading releases. The historical
 configurations under `archive/` are not updated.
 
-Runtime settings are in `compose.yaml`, including the model, vLLM command-line
+Runtime settings are in `compose.yaml`, including the default model, vLLM command-line
 arguments, GPU count, ports, and mounted caches. The default model is
 `thinkingmachines/Inkling-2-Mini`; see [Inkling 2 Mini](#inkling-2-mini).
 
@@ -155,7 +162,88 @@ and TVM FFI caches, run:
 just clear-vllm-caches
 ```
 
-The Hugging Face model cache is intentionally preserved.
+The Hugging Face model cache is intentionally preserved. This recipe clears
+Inkling's caches only. Glimmer's compilation caches live separately under
+`~/.cache/llmhost-glimmer/`.
+
+## Muse Glimmer 1.5 30B
+
+`compose.glimmer.yaml` overrides the command, kernel selection and compilation
+cache mounts for Glimmer only. It uses the existing pinned vLLM image, not a
+different fork or an upstream nightly. Allow about 65 GB of disk for Meta's
+[BF16 model](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/tree/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa)
+and [BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
+For a slow connection, prefetch both before starting the service:
+
+```sh
+hf download meta-models/Muse-Glimmer-1.5-30B --revision 4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa
+hf download meta-models/Muse-Glimmer-1.5-30B-assistant --revision f8417c127ef82fd30337acd210ea2a89c9f9f65c
+just up glimmer
+```
+
+The profile accepts text and one image per prompt (up to 4,096 image tokens),
+not video. The target encodes the image; the drafter does not receive external
+image embeddings. The `muse_glimmer` parsers expose `reasoning` and streamed
+`tool_calls`. The checkpoint defaults to `xhigh` reasoning; use
+`"reasoning_effort":"low"` for interactive requests. Meta's sampling defaults
+are temperature 1, top-p 0.95 and top-k 64.
+
+### Precision, performance and context
+
+- `fp8_per_channel` quantizes the 260 text projections at load time, with
+  per-channel FP8 weights and dynamic per-token FP8 activations. This is not
+  GGUF Q8 or a 4-bit checkpoint. The vision encoder, embeddings, output head,
+  assistant and KV cache stay BF16. The model pair used 19.5 GiB per GPU.
+- Both decoders use Triton attention. The target has 13 global layers and
+  39 layers with a 2,048-token sliding window. At TP=2, global BF16 KV costs
+  6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
+  after warmup; check `/v1/models` for the actual limit. The 1,024-token
+  prefill chunks left 1,122,994 KV tokens on this host. That pool is shared
+  across requests, not a million tokens per concurrent user. A cold
+  `just retrieval glimmer 1040000` recovered all three codes from a
+  **1,040,212-token prompt** in 20m34s including decode, without preemption.
+  The shorter 131K check below takes about a minute.
+- On two R9700s at 230 W each, a sweep over four greedy chat/code prompts
+  (384 output tokens each, low effort, concurrency 1) gave 24 tok/s without
+  speculation and 49 / 52 / 52 / 64 / 67 tok/s with 3 / 5 / 7 / 11 / 15
+  DFlash2 tokens using the default rowwise FP8 kernel. Selecting channelwise
+  FP8 instead and using 15 probabilistic proposals gave **75 tok/s** on
+  those prompts, **183 tok/s** aggregate at four requests. Less predictable
+  text accepts fewer drafts: the history essay in `just smoke glimmer`
+  measured about 45 / 85 / 140 tok/s at 1 / 2 / 4 requests.
+- Prefill measured about 3,260 tok/s at 8K and 2,850 tok/s at 64K. WikiText-2
+  perplexity was **7.3513** versus **7.3235** with Transformers BF16 on the
+  same 32 windows, with 95.76% top-1 token agreement. The default rowwise
+  path measured 7.3441 but was slower at single-request decode.
+
+## Regression checks
+
+Run on an otherwise idle host. The live checks default to Inkling; pass
+`glimmer` for the Glimmer service.
+
+```sh
+just check glimmer              # speculative steps, HIP queues and both PCIe links
+just quality glimmer            # WikiText-2 prompt logprobs vs BF16 reference
+just smoke glimmer              # reasoning, streamed tool, images, 1/2/4-request decode
+just retrieval glimmer 131072   # three codes at 10%, 50%, 90% of a fresh prompt
+
+just up inkling
+just check
+just quality
+just smoke
+just retrieval inkling 64000
+just down
+just regress-inkling            # requires the built image and both GPUs free
+```
+
+`just regress-inkling` tests target-only perplexity and runs the DSpark
+same-step prefix test with deterministic batching. Twelve prompts each have
+four simultaneous copies. Each of the 36 copies taking a 384-token cache hit
+must reproduce its tokens and logprobs across four runs. The live quality
+check also scores the running server **with** its drafter enabled. Both use
+the first 32 non-overlapping 1,024-token windows of the pinned raw WikiText-2
+test split, without adding special tokens. The speed limits are for this host,
+not portable performance expectations.
 
 ## Inkling 2 Mini
 

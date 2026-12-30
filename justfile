@@ -27,9 +27,10 @@ clear-vllm-caches:
 build:
     podman compose --env-file env/env.fullbuild build
 
-
-up:
-    podman compose --env-file env/env.fullbuild up --build -d --wait --wait-timeout 1800
+# Switch models on the same endpoint. Chat UI restarts when vLLM is replaced.
+[arg("model", pattern="inkling|glimmer")]
+up model="inkling":
+    podman compose --env-file env/env.fullbuild -f compose.yaml {{if model == "glimmer" { "-f compose.glimmer.yaml" } else { "" }}} up --build -d --wait --wait-timeout 1800
 
 logs:
     podman compose --env-file env/env.fullbuild logs -f
@@ -43,14 +44,23 @@ regress-inkling:
     podman compose --env-file env/env.fullbuild run --rm --no-deps -T -e VLLM_ENABLE_V1_MULTIPROCESSING=0 -v "$PWD/tests:/tests:ro" --entrypoint python vllm /tests/inkling.py same-step
 
 # Exercise reasoning, tools, large images and decode at 1/2/4 requests on the idle server.
-smoke:
-    python3 tests/serving.py inkling-2-mini
+smoke model="inkling":
+    python3 tests/serving.py "$1"
 
-# Check that the running Inkling 2 Mini service is at full decode speed and
-# both GPU slots run at PCIe 5.0 (32 GT/s) while it decodes.
-check:
+# Check retrieval at three depths in one prompt of approximately this many tokens.
+retrieval model="inkling" tokens="64000":
+    python3 tests/serving.py "$1" --retrieval "$2"
+
+# Score the live target via prompt logprobs. Use the image for the Parquet reader.
+quality model="inkling":
+    podman exec -i vllm python - "$1" --quality < tests/serving.py
+
+# Check speculative decode speed and both PCIe links on the running service.
+[arg("model", pattern="inkling|glimmer")]
+check model="inkling":
     #!/usr/bin/env python3
-    import glob, json, os, re, subprocess, threading, time, urllib.request
+    import glob, json, os, re, subprocess, sys, threading, time, urllib.request
+    model, limit = {"inkling": ("inkling-2-mini", 25), "glimmer": ("muse-glimmer-1.5", 65)}[sys.argv[1]]
     URL = "http://localhost:8000"
     q = subprocess.run(["podman", "exec", "vllm", "printenv", "GPU_MAX_HW_QUEUES"], capture_output=True, text=True, check=True).stdout.strip()
     print(f"GPU_MAX_HW_QUEUES: {q or 'unset'} ({'ok' if q == '1' else 'expected 1'})")
@@ -68,7 +78,7 @@ check:
     def steps():
         t = urllib.request.urlopen(URL + "/metrics").read().decode()
         return sum(float(x) for x in re.findall(r"^vllm:spec_decode_num_drafts_total(?:{[^}]*})? ([0-9.e+]+)$", t, re.M))
-    body = {"model": "inkling-2-mini", "max_tokens": 256, "temperature": 0,
+    body = {"model": model, "max_tokens": 256, "temperature": 0,
             "chat_template_kwargs": {"reasoning_effort": "low"},
             "messages": [{"role": "user", "content": "Explain how a CPU cache hierarchy works, including L1/L2/L3, associativity, and coherence protocols."}]}
     for i in range(2):  # the first request may compile kernels or wake the GPUs
@@ -89,8 +99,8 @@ check:
         finally:
             done.set()
         if i: th.join()
-    print(f"decode: {ms:.1f} ms per step ({'ok' if ms < 25 else 'slow: expected ~21'})")
-    ok = q == '1' and ms < 25 and len(cards) == 2
+    print(f"decode: {ms:.1f} ms per step ({'ok' if ms < limit else f'slow: expected below {limit}'})")
+    ok = q == '1' and ms < limit and len(cards) == 2
     for c in cards:
         name = os.path.basename(c)
         level = open(c + "/device/power_dpm_force_performance_level").read().strip()
