@@ -1,9 +1,6 @@
 # Overlay for the same service and ports. Only one model owns the GPUs at a time.
 services:
   vllm:
-    image: localhost/vllm-fullbuild:${VLLM_IMAGE_TAG:?set VLLM_IMAGE_TAG in env/env.fullbuild}-glimmer
-    build:
-      target: glimmer
     volumes:
       - ${HOME}/.cache/llmhost-glimmer/vllm:/root/.cache/vllm:Z
       - ${HOME}/.cache/llmhost-glimmer/triton:/root/.cache/triton:Z

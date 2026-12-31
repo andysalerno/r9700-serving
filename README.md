@@ -38,7 +38,7 @@ The vLLM OpenAI-compatible API is available at
 `http://localhost:8000/v1`, and Chat UI is available at
 `http://localhost:8001`.
 
-Both profiles use both cards. Switching replaces the backend, so finish
+Both profiles use the same image and both cards. Switching replaces the backend, so finish
 in-flight requests first. Use `inkling-2-mini` or `muse-glimmer-1.5` as the
 API model ID. `just logs` and `just down` work for either profile.
 
@@ -69,7 +69,7 @@ The dependency pins were reviewed on 2026-12-29:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.34`](https://github.com/ROCm/aiter/commit/012376cd088b9acbcd64067e024da73434197340), the latest release; it needs FlyDSL 0.6.0 |
 | Flash Attention | [`002acd59d115`](https://github.com/ROCm/flash-attention/commit/002acd59d1157adabcbee674b6fb7a08fe0cb449), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`36d4407ba21b`](https://github.com/andysalerno/vllm/commit/36d4407ba21be544f8d33aa8c7d4cb54064249c4) on `andysalerno/vllm` branch `inkling2-rdna4`: vLLM main of 2026-12-29 ([`9b304c1f7c41`](https://github.com/vllm-project/vllm/commit/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3)) plus the fork's unmerged Inkling 2 changes, packaged as `0.37.0.dev0+g36d4407ba21b.rocm102.gfx1201` (see [Inkling 2 Mini](#inkling-2-mini)) |
+| vLLM | [`250aca678923`](https://github.com/andysalerno/vllm/commit/250aca678923c95dd76bccb140fb90a552030c93) on `andysalerno/vllm` branch `rdna4-serving`: vLLM main of 2026-12-29 ([`9b304c1f7c41`](https://github.com/vllm-project/vllm/commit/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+g250aca678923.rocm102.gfx1201` |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:ba12d799940790af9934ffa6b2ecf0ed50bcc63afb8c31da8fe642a1594b7662` |
 
 ### Updating the fullbuild pins
@@ -137,8 +137,10 @@ puts the base image's complete `/opt/rocm` toolchain first on `PATH`; it uses
 the same clang and HIP versions, and a build-time HIP compile checks it.
 
 `VLLM_REPO` and `VLLM_REF` select the source; `VLLM_VERSION` sets the package
-version and `VLLM_IMAGE_TAG` the local image tag. Keep them aligned when
-upgrading releases. The historical
+version and `VLLM_IMAGE_TAG` the local image tag. Maintain vLLM changes on
+[`rdna4-serving`](https://github.com/andysalerno/vllm/tree/rdna4-serving),
+push the fork commit before pinning its SHA, and run both profiles' regression
+checks against the resulting image. The historical
 configurations under `archive/` are not updated.
 
 Runtime settings are in `compose.yaml`, including the default model, vLLM command-line
@@ -168,10 +170,10 @@ Inkling's caches only. Glimmer's compilation caches live separately under
 
 ## Muse Glimmer 1.5 30B
 
-`compose.glimmer.yaml` selects the `glimmer` build target, serving arguments
-and separate compilation caches. The `-glimmer` image extends the same pinned
-runtime as Inkling with [W8A16 launch settings](patches/glimmer-w8a16.patch).
-The default image does not include the patch. Allow about 39 GB
+`compose.glimmer.yaml` overrides only the serving arguments and compilation
+cache mounts. The shared vLLM wheel already includes the fork's
+[W8A16 launch settings](https://github.com/andysalerno/vllm/blob/250aca678923c95dd76bccb140fb90a552030c93/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py).
+Allow about 39 GB
 of disk for [Syvorai's W8A16 checkpoint](https://huggingface.co/syvorai/Muse-Glimmer-1.5-30B-W8A16/tree/d373267b378cb39deb8f488cea2d5ce89c69e0d1)
 and [Meta's BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
 For a slow connection, prefetch both before starting the service:
@@ -221,7 +223,7 @@ are temperature 1, top-p 0.95 and top-k 64.
 
 The stock Triton W8A16 settings were tuned for vocabulary projections on
 `gfx1151`. Glimmer instead spends most of its time on narrower projections.
-The patch changes tile sizes, warps and pipeline depth for measured `gfx1201`
+The fork changes tile sizes, warps and pipeline depth for measured `gfx1201`
 TP2 shapes only. It keeps the existing kernel, scales, precision, HIP
 small-batch path and explicit tuning overrides. The shared output head sees
 15 draft and 16 verification rows per request. Unlisted shapes use stock
@@ -245,7 +247,7 @@ boundaries. AITER unified attention on the target did not improve decode;
 the non-causal drafter stayed on Triton throughout.
 
 After updating vLLM or Triton, run `just check-glimmer-tiles` with the
-service stopped. It builds the Glimmer target and compares every override
+service stopped. It builds the shared image and compares every override
 against the original Triton launch, requiring exact BF16 outputs.
 
 ## Regression checks
@@ -283,8 +285,8 @@ vLLM v0.36.0 includes Inkling 2 Mini's RDNA4 support
 ([vllm-project/vllm#70848](https://github.com/vllm-project/vllm/pull/70848),
 built on this fork's port and on the MI300/MI355 port
 [#67685](https://github.com/vllm-project/vllm/pull/67685)). The image builds vLLM from
-[`andysalerno/vllm` branch `inkling2-rdna4`](https://github.com/andysalerno/vllm/tree/inkling2-rdna4):
-vLLM main of 2026-12-29 plus changes upstream does not have:
+[`andysalerno/vllm` branch `rdna4-serving`](https://github.com/andysalerno/vllm/tree/rdna4-serving).
+Its Inkling changes on top of vLLM main of 2026-12-29 are:
 
 - The tail-only short-conv state cache with prefix hits and shared-prefix
   junction caching (see the settings list below).

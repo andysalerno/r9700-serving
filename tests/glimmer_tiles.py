@@ -18,7 +18,7 @@ def compare(m, n, k):
 
 
 if __name__ == "__main__":
-    assert on_gfx1201(), "Run inside the Glimmer image on an R9700"
+    assert on_gfx1201(), "Run inside the fullbuild image on an R9700"
     torch.manual_seed(9700)
     for shape in rdna_w8a16._GLIMMER_TILES:
         compare(*shape)
