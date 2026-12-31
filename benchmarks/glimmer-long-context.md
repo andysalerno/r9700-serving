@@ -55,3 +55,109 @@ decodes are sensitive to draft acceptance, so compare gaps as well as rates.
 At 512K the time between chunks grew about sevenfold vs 2K, despite the
 same number of weights and the same 15-token draft width. That makes global
 attention the first target, not another round of W8A16 tile tuning.
+
+Short control: four chat/code prompts (384 outputs each) gave 91.9 / 218.9
+tok/s at C1/C4, 40.25 / 67.81 ms per round including request overhead.
+WikiText-2 / MBPP / GSM8K solution perplexities: 7.331974 / 2.290569 /
+2.906411 (32/16/16 windows of 1,024 tokens; 65,472 scored positions).
+The separate 40-question GSM8K sample scored 40/40.
+
+`python3 benchmarks/glimmer_context.py --tokens 384 --mixed --independent 8`
+gave 146.8 tok/s with four independent cached streams. Injecting 8K of fresh
+text into the fourth stream stretched the longest inter-chunk pause from
+65 ms to 799 ms. A scheduler change should reduce that pause without starving
+the arriving request; average throughput alone misses this effect.
+
+`--tokens 128 --independent 256` used 87.6% of the pool and sustained
+52.0 tok/s aggregate (210 ms median gap, 8.84 GPU J/token). All four hit
+262,144 cached tokens, ran together and retrieved their own codes during
+priming. The 256K shared-prefix case used only 22.7% of the pool.
+
+## Kernel screening
+
+Measured the existing Triton unified attention launcher on one R9700 per
+concurrency, with 16 BF16 query heads, one KV head, head size 128, paged
+KV, and graph replay. Cross-checked shortlisted launches on the same GPU
+at 2/8/64/128/256/512 Ki, including separate and shared physical pages.
+Compared the attention output with a causal FP32 softmax and matmul.
+
+- **Advance:** split only global 16-row verification into 64 segments, using
+  64 query/head rows per program (four query positions), 64 KV positions,
+  four warps and one stage. At 512K one global layer went from 22.15 to
+  0.98 ms at C1, and from 23.10 to 4.18 ms at C4 shared. The mean absolute
+  error vs FP32 fell from 0.000234 to 0.000195 at C1. Synthetic per-layer
+  times are not whole-model speedups.
+- **Reject:** splitting all 39 sliding layers. The 2K window already bounds
+  the work. At C1 the stock window took 119 us; the best tested split took
+  139 us. Keep the non-causal assistant and sliding windows off the new path.
+- **Advance separately:** global 2K prefill tiles with 128 query/head rows,
+  32 KV positions, eight warps and two stages. At 64K/256K/512K measured
+  15.34/61.06/123.89 ms vs 19.93/63.75/127.86 ms stock. The outputs matched
+  exactly. Wider KV tiles changed some BF16 outputs without improving speed.
+
+### Draft sweep: stock K=7
+
+Seven proposals fit the existing 8-query limit. All six retrieval cases
+passed. Useful for long histories but **not a general replacement**: on the
+short chat/code control C1 fell from 91.9 to 73.6 tok/s (C4 218.9 to 230.4).
+At 512K, K=7 reduced C1 GPU energy from 40.4 to 12.6 J/token and C4 from
+14.9 to 5.3 J/token. Compare with retaining all 15 proposals and splitting
+only global verification.
+
+| Ki | C1 tok/s | C4 tok/s | C1 / C4 gap (ms) |
+|---:|---:|---:|---:|
+| 2 | 74.7 | 287.9 | 41 / 44 |
+| 8 | 65.0 | 268.7 | 42 / 45 |
+| 64 | 54.8 | 178.9 | 49 / 56 |
+| 128 | 47.4 | 161.9 | 52 / 68 |
+| 256 | 44.2 | 134.0 | 58 / 83 |
+| 512 | 36.3 | 87.4 | 72 / 120 |
+
+### K=15, global split-KV, 64-wide KV tiles
+
+This proved the bottleneck: the 512K median gap fell from 304 to 55 ms at
+C1 and 348 to 109 ms at C4. The 2K window, non-causal assistant, weights
+and sampling were untouched. The new scratch buffers still left a 1M
+context. All retrieval checks and 40/40 math answers passed, and the
+65,472 prefill scores matched exactly. **Do not ship this version as-is**:
+the reduction order changed all four short control continuations. C1
+accepted 2.18 instead of 2.72 drafts/round and fell to 80.0 tok/s despite
+a faster step. Try retaining the 2D KV tile width and a single active
+segment for short sequences, using the device length inside the graph.
+
+| Ki | C1 tok/s | C4 tok/s | C1 / C4 gap (ms) |
+|---:|---:|---:|---:|
+| 2 | 77.9 | 254.4 | 42 / 55 |
+| 8 | 71.9 | 240.8 | 42 / 56 |
+| 64 | 65.6 | 182.5 | 43 / 61 |
+| 128 | 60.8 | 160.4 | 45 / 68 |
+| 256 | 55.8 | 134.3 | 48 / 81 |
+| 512 | 50.2 | 100.2 | 55 / 109 |
+
+### Win 1: guarded global split-KV (`850cc43f8e` in vLLM)
+
+Use 32-key tiles and a minimum of 32 tiles per segment, with up to 64
+segments. The producer and reduction kernels compute the same split from
+each live sequence length on device. This avoids a host sync, and keeps
+one active segment through 1,024 positions even in a captured graph.
+
+| Ki | C1 tok/s | C4 tok/s | C1 / C4 gap (ms) | C1 / C4 GPU J/token |
+|---:|---:|---:|---:|---:|
+| 2 | 77.9 | 250.9 | 42 / 55 | 5.9 / 1.8 |
+| 8 | 70.5 | 274.9 | 42 / 55 | 6.5 / 1.7 |
+| 64 | 65.5 | 184.8 | 43 / 61 | 7.0 / 2.5 |
+| 256 | 55.7 | 141.3 | 48 / 81 | 8.3 / 3.2 |
+| 512 | 60.8 | 107.5 | 56 / 110 | 7.5 / 4.3 |
+
+Short control back to 92.6 / 218.7 tok/s with the original eight output
+hashes. 2K C4 was slightly slower on this sample. At 512K C1 acceptance
+rose from 1.87 to 2.26, so the gap improvement is a better guide to raw
+speed than the 128-token rate. No preemptions. Cache: 1,206,513 tokens.
+
+All retrieval checks and 40 math answers passed. All 65,472 scored prefill
+positions were identical. Those scores do not exercise speculative decode:
+the separate 16-row attention comparison to FP32 reduced mean absolute
+error at every global length tested, including synthetic four-independent
+512K KV tensors for a single layer. Maximum absolute error was below 0.009.
+Long generations can differ because segment reductions change rounding;
+the 512K C1 token hash changed, but matched the corresponding C4 stream.
