@@ -12,6 +12,8 @@ services:
     # vLLM names the BF16 vision_tower "vision_encoder". --hf-overrides
     # replaces quantization_config, so preserve the entire W8A16 recipe
     # (including ParallelLMHead) and add only the vision alias to ignore.
+    # Keep the 15-token DFlash2 proposal but budget verification adaptively
+    # so four concurrent readers need not verify four full draft blocks.
     command: >
       syvorai/Muse-Glimmer-1.5-30B-W8A16
       --revision d373267b378cb39deb8f488cea2d5ce89c69e0d1
@@ -39,4 +41,4 @@ services:
       --reasoning-parser muse_glimmer
       --limit-mm-per-prompt '{"image":1,"video":0}'
       --compilation-config '{"pass_config":{"fuse_norm_quant":false},"cudagraph_mode":"FULL_DECODE_ONLY"}'
-      --speculative-config '{"method":"dflash","model":"meta-models/Muse-Glimmer-1.5-30B-assistant","revision":"f8417c127ef82fd30337acd210ea2a89c9f9f65c","num_speculative_tokens":15,"draft_sample_method":"probabilistic","attention_backend":"TRITON_ATTN"}'
+      --speculative-config '{"method":"dflash","model":"meta-models/Muse-Glimmer-1.5-30B-assistant","revision":"f8417c127ef82fd30337acd210ea2a89c9f9f65c","num_speculative_tokens":15,"draft_sample_method":"probabilistic","enable_adaptive_verification":true,"attention_backend":"TRITON_ATTN"}'

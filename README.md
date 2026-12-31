@@ -210,7 +210,7 @@ are temperature 1, top-p 0.95 and top-k 64.
   39 layers with a 2,048-token sliding window. At TP=2, global BF16 KV costs
   6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
   after warmup; check `/v1/models` for the actual limit. The 2,048-token
-  prefill chunks left 1,206,513 KV tokens on this host with split verification.
+  prefill chunks left 1,202,583 KV tokens on this host with adaptive verification.
   That pool is shared across requests, not a million tokens per concurrent
   user. W8A16 recovered all three codes from a 131,282-token prompt.
   The previous million-token retrieval run used FP8, not W8A16.
@@ -251,8 +251,9 @@ On this branch, 16-row Glimmer verification also splits global attention
 across up to 64 KV segments on `gfx1201`, with the active count chosen on
 the GPU. The 2K sliding windows stay unsplit. Full 2K global prefill chunks
 share each KV tile across eight query positions. This keeps BF16 KV and the
-15-token drafter, but the different reduction order can change a generated
-token on long histories. See the [optimization log](benchmarks/glimmer-long-context.md)
+15-token drafter. Adaptive verification trims the number checked per step
+to improve concurrent decode. Changes in batch shape and reduction order
+can change a generated token. See the [optimization log](benchmarks/glimmer-long-context.md)
 for measured C1/C4 results, accuracy checks and rejected variants.
 
 After updating vLLM or Triton, run `just check-glimmer-tiles` with the

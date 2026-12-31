@@ -157,7 +157,7 @@ def prime(size, index):
     )
     if r["cached"] or not size <= r["prompt"] < size + 512:
         raise RuntimeError("Unexpected cold prompt length or cache hit")
-    return doc, salt, ok
+    return doc, salt, ok, codes
 
 
 def decode(size, histories, mixed=False):
@@ -170,7 +170,7 @@ def decode(size, histories, mixed=False):
     decoding = [threading.Event() for _ in range(3)]
 
     def generate(i):
-        doc, salt, _ = histories[i]
+        doc, salt, _, _ = histories[i]
         barrier.wait(timeout=30)
         if mixed and i == 3:
             for event in decoding:
@@ -266,11 +266,54 @@ def decode(size, histories, mixed=False):
         raise RuntimeError("Not a fully concurrent cached decode; inspect last row")
 
 
+def verify_hits(size, histories):
+    """Ask each reader to extract a different record and echo its own tag."""
+
+    def verify(i):
+        doc, salt, _, codes = histories[i]
+        record = (1, 5, 9, 1)[i]
+        tag = f"ID{9700 + i}"
+        response = chat(
+            doc,
+            f"Find the verification code of record {record}. Respond in exactly this "
+            f"format: {tag}: <code>. Include the literal prefix {tag}: before the digits.",
+            salt,
+            768,
+            True,
+        )
+        answer = response["answer"]
+        ok = (
+            response["cached"] >= size - 256
+            and codes[i % 3] in answer
+            and tag in answer
+            and all(f"ID{9700 + j}" not in answer for j in range(4) if i != j)
+        )
+        if not ok:
+            emit(
+                phase="mismatch",
+                tag=tag,
+                expected=codes[i % 3],
+                cached=response["cached"],
+                answer=answer[:240],
+            )
+        return ok
+
+    with ThreadPoolExecutor(4) as pool:
+        checks = list(pool.map(verify, range(4)))
+    emit(size=size, phase="cached_retrieval", passed=checks)
+    return all(checks)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--tokens", type=int, default=256)
     parser.add_argument("--independent", action="store_true")
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="Check record and tag isolation on four cached follow-ups",
+    )
     parser.add_argument(
         "--mixed",
         action="store_true",
@@ -295,7 +338,8 @@ if __name__ == "__main__":
         decode(size, histories)
         if args.mixed:
             decode(size, histories, mixed=True)
-        if not all(h[2] for h in histories):
+        hits_ok = not args.verify or verify_hits(size, histories)
+        if not hits_ok or not all(h[2] for h in histories):
             failed.append(length)
     if failed:
         raise SystemExit(f"Retrieval failed at {failed} Ki tokens")

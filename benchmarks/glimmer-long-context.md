@@ -26,6 +26,9 @@ GPU joules/token is an estimate from both cards' sampled board power during
 the overlap, excluding host power and prefill.
 
 `--independent` instead warms four distinct documents with separate salts.
+Add `--verify` to ask four cached readers for specific records and their
+own tags. `--mixed` adds 8K cold input to the fourth request once the first
+three have started streaming (use `--tokens 384` so they overlap).
 Four independent 256K prompts require 1,048,576 tokens. Four 512K prompts
 require 2,097,152, more than the base image's 1,222,233-token shared KV
 pool. A four-stream shared-prefix result is not four resident 512K histories.
@@ -198,3 +201,59 @@ WikiText PPL rose to 7.3435, 726/65,472 top-1 predictions changed, and the
 64K screen gave 32 / 83 tok/s. The build was running concurrently, so the
 speed is indicative only; loss of context alone disqualifies this option.
 Do not infer usable capacity by dividing raw cache bytes by FP8 bit width.
+
+### Rebuilt image, four independent histories
+
+Rebuilt the pinned wheel from the published branch. No development mounts.
+`--verify --independent --tokens 128 256` went from 52.0 to **133.4 tok/s**
+aggregate while all four histories were generating, with median gap
+210 to 82 ms and 8.84 to 3.44 GPU J/token. Each stream hit 262,144 cached
+tokens and delivered 28.9-35.1 tok/s over its own lifetime. The pool peaked
+at 88.8%; no preemptions. Cold TTFT for the four serial primes was
+146.5-146.6 s vs 149.5-149.8 s. All 12 cold codes and all four tagged
+cached follow-ups were correct. That last check asks explicitly for a
+literal tag prefix: the original ambiguous request returned the correct
+codes without the tags.
+
+### Scheduling screen: three readers plus one 8K prefill
+
+On the rebuilt image, four independent 8K histories, 384 outputs each.
+The fourth reader starts after the others are streaming. The maximum gap
+includes the injection; overlap throughput starts only once all four emit.
+`--long-prefill-token-threshold` caps one request when others compete, not
+when it is alone.
+
+| Cap | Longest pause (ms) | Incoming TTFT (s) | Mixed overlap tok/s |
+|---|---:|---:|---:|
+| None | 798 | 3.49 | 162 |
+| 512 | 270 | 4.51 | 148 |
+| 1,024 | 467 | 3.97 | 154 |
+
+All four cached tag checks passed in each case. The 512 cap is best for
+worst-case pauses but adds a full second to incoming TTFT. Try the 1,024
+compromise with adaptive verification before choosing a default.
+
+### Win 3: adaptive verification for concurrent readers
+
+`enable_adaptive_verification` uses vLLM's online estimator to budget how
+many of the 15 DFlash2 proposals to check. The target still verifies the
+chosen proposals; no lossy acceptance rule. Same BF16 cache, 1,202,583
+pooled tokens, full 1M request limit. Both long-context cold retrievals,
+all eight tagged cached responses, and 40/40 math questions passed.
+
+| Ki | C1 tok/s | C4 tok/s | C1 / C4 gap (ms) | C1 / C4 GPU J/token |
+|---:|---:|---:|---:|---:|
+| 8 | 62.6 | 314.6 | 42 / 47 | 7.3 / 1.5 |
+| 64 | 60.6 | 215.0 | 43 / 51 | 7.6 / 2.1 |
+| 256 | 53.4 | 173.5 | 48 / 66 | 8.7 / 2.6 |
+| 512 | 52.1 | 145.8 | 55 / 79 | 8.8 / 3.1 |
+
+Compared with fixed-width verification, adaptive improved C4 at every
+screened length. C1 step times were similar but accepted fewer proposals
+and sometimes changed the generated continuation. At 512K C1 throughput
+fell from 60.9 to 52.1 tok/s vs fixed split, still well above stock 9.3.
+The short chat/code control gave 92.8 / 231.7 tok/s vs fixed 93.0 / 220.0.
+Use adaptive verification on this branch for the C4 improvement. For a
+mostly single-user workload, remove `enable_adaptive_verification` from
+the Glimmer speculative config to recover fixed-width behavior. This
+setting does not apply to Inkling.
