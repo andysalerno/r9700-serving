@@ -161,3 +161,40 @@ error at every global length tested, including synthetic four-independent
 512K KV tensors for a single layer. Maximum absolute error was below 0.009.
 Long generations can differ because segment reductions change rounding;
 the 512K C1 token hash changed, but matched the corresponding C4 stream.
+
+### Win 2: wider full prefill tiles (`26f07b4f3c` in vLLM)
+
+Change only the global BF16 single-sequence 2,048-token prefill launch,
+from four to eight query positions per tile. All three codes were retrieved
+at each size. The exact two-half-chunks regression and 124 other targeted
+attention tests passed. Cold TTFT moved from 149.6 to 146.6 seconds at
+256K and 408.8 to 397.0 seconds at 512K relative to split-only. That's a
+modest 2-3% improvement, not a solution to the cost of cold prefill.
+
+| Ki | Cold TTFT (s) | C1 tok/s | C4 tok/s | C1 / C4 gap (ms) |
+|---:|---:|---:|---:|---:|
+| 2 | 1.23 | 78.3 | 250.4 | 42 / 54 |
+| 8 | 3.07 | 70.9 | 282.8 | 42 / 55 |
+| 64 | 26.94 | 65.7 | 185.6 | 43 / 61 |
+| 128 | 60.45 | 58.2 | 161.8 | 45 / 68 |
+| 256 | 146.59 | 55.7 | 140.7 | 48 / 81 |
+| 512 | 396.97 | 60.9 | 107.9 | 55 / 110 |
+
+At 512K C1 accepted 2.26 vs 1.87 drafts per round at baseline. The C4
+numbers are shared-prefix aggregate; at 512K the four individual rates
+were 30.2, 21.8, 24.7 and 24.9 tok/s over each stream's own lifetime.
+The steady-state energy estimates were 7.53 / 4.26 GPU J/token (C1/C4).
+These trials used the pinned image with only the changed Python sources
+mounted for iteration. The final image is built from the fork, not mounts.
+
+### Capacity screen: reject selective FP8 KV
+
+The existing flags `--kv-cache-dtype fp8_per_token_head` and
+`--kv-cache-dtype-skip-layers sliding_window` with draft `kv_cache_dtype`
+`bfloat16` did **not** double usable capacity. On this pinned planner the
+hybrid groups used (256, 256, 256, 64, 64) token blocks and the final pool
+held only 304,317 tokens (304,256 model limit). No 512K trial was possible.
+WikiText PPL rose to 7.3435, 726/65,472 top-1 predictions changed, and the
+64K screen gave 32 / 83 tok/s. The build was running concurrently, so the
+speed is indicative only; loss of context alone disqualifies this option.
+Do not infer usable capacity by dividing raw cache bytes by FP8 bit width.

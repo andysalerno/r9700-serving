@@ -69,7 +69,7 @@ The dependency pins were reviewed on 2026-12-29:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.34`](https://github.com/ROCm/aiter/commit/012376cd088b9acbcd64067e024da73434197340), the latest release; it needs FlyDSL 0.6.0 |
 | Flash Attention | [`002acd59d115`](https://github.com/ROCm/flash-attention/commit/002acd59d1157adabcbee674b6fb7a08fe0cb449), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`250aca678923`](https://github.com/andysalerno/vllm/commit/250aca678923c95dd76bccb140fb90a552030c93) on `andysalerno/vllm` branch `rdna4-serving`: vLLM main of 2026-12-29 ([`9b304c1f7c41`](https://github.com/vllm-project/vllm/commit/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+g250aca678923.rocm102.gfx1201` |
+| vLLM | [`26f07b4f3cb4`](https://github.com/andysalerno/vllm/commit/26f07b4f3cb4191cb3f12ab51746f74a8eb3aa6b) on `andysalerno/vllm` branch `glimmer-long-context`: vLLM main of 2026-12-29 ([`9b304c1f7c41`](https://github.com/vllm-project/vllm/commit/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+g26f07b4f3cb4.rocm102.gfx1201` |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:ba12d799940790af9934ffa6b2ecf0ed50bcc63afb8c31da8fe642a1594b7662` |
 
 ### Updating the fullbuild pins
@@ -138,7 +138,8 @@ the same clang and HIP versions, and a build-time HIP compile checks it.
 
 `VLLM_REPO` and `VLLM_REF` select the source; `VLLM_VERSION` sets the package
 version and `VLLM_IMAGE_TAG` the local image tag. Maintain vLLM changes on
-[`rdna4-serving`](https://github.com/andysalerno/vllm/tree/rdna4-serving),
+the fork (this experiment uses [`glimmer-long-context`](https://github.com/andysalerno/vllm/tree/glimmer-long-context)
+off [`rdna4-serving`](https://github.com/andysalerno/vllm/tree/rdna4-serving)),
 push the fork commit before pinning its SHA, and run both profiles' regression
 checks against the resulting image. The historical
 configurations under `archive/` are not updated.
@@ -209,7 +210,7 @@ are temperature 1, top-p 0.95 and top-k 64.
   39 layers with a 2,048-token sliding window. At TP=2, global BF16 KV costs
   6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
   after warmup; check `/v1/models` for the actual limit. The 2,048-token
-  prefill chunks left 1,222,233 KV tokens on this host (1,278,302 with 1,024).
+  prefill chunks left 1,206,513 KV tokens on this host with split verification.
   That pool is shared across requests, not a million tokens per concurrent
   user. W8A16 recovered all three codes from a 131,282-token prompt.
   The previous million-token retrieval run used FP8, not W8A16.
@@ -245,6 +246,14 @@ tuned runs matched top-1 tokens and observed-token logprobs at all 65,472
 WikiText, code and math positions, and at 21,498 positions across chunk
 boundaries. AITER unified attention on the target did not improve decode;
 the non-causal drafter stayed on Triton throughout.
+
+On this branch, 16-row Glimmer verification also splits global attention
+across up to 64 KV segments on `gfx1201`, with the active count chosen on
+the GPU. The 2K sliding windows stay unsplit. Full 2K global prefill chunks
+share each KV tile across eight query positions. This keeps BF16 KV and the
+15-token drafter, but the different reduction order can change a generated
+token on long histories. See the [optimization log](benchmarks/glimmer-long-context.md)
+for measured C1/C4 results, accuracy checks and rejected variants.
 
 After updating vLLM or Triton, run `just check-glimmer-tiles` with the
 service stopped. It builds the shared image and compares every override
@@ -285,7 +294,7 @@ vLLM v0.36.0 includes Inkling 2 Mini's RDNA4 support
 ([vllm-project/vllm#70848](https://github.com/vllm-project/vllm/pull/70848),
 built on this fork's port and on the MI300/MI355 port
 [#67685](https://github.com/vllm-project/vllm/pull/67685)). The image builds vLLM from
-[`andysalerno/vllm` branch `rdna4-serving`](https://github.com/andysalerno/vllm/tree/rdna4-serving).
+[`andysalerno/vllm` branch `glimmer-long-context`](https://github.com/andysalerno/vllm/tree/glimmer-long-context).
 Its Inkling changes on top of vLLM main of 2026-12-29 are:
 
 - The tail-only short-conv state cache with prefix hits and shared-prefix
