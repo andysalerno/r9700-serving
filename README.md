@@ -168,15 +168,15 @@ Inkling's caches only. Glimmer's compilation caches live separately under
 
 ## Muse Glimmer 1.5 30B
 
-`compose.glimmer.yaml` overrides the command, kernel selection and compilation
-cache mounts for Glimmer only. It uses the existing pinned vLLM image, not a
-different fork or an upstream nightly. Allow about 65 GB of disk for Meta's
-[BF16 model](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/tree/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa)
-and [BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
+`compose.glimmer.yaml` changes the command and compilation cache mounts for
+Glimmer only. It uses the same pinned vLLM image as Inkling. Allow about 39 GB
+of disk for [Syvorai's W8A16 checkpoint](https://huggingface.co/syvorai/Muse-Glimmer-1.5-30B-W8A16/tree/d373267b378cb39deb8f488cea2d5ce89c69e0d1)
+and [Meta's BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
 For a slow connection, prefetch both before starting the service:
 
 ```sh
-hf download meta-models/Muse-Glimmer-1.5-30B --revision 4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa
+hf download syvorai/Muse-Glimmer-1.5-30B-W8A16 --revision d373267b378cb39deb8f488cea2d5ce89c69e0d1 \
+  --include 'w8a16-*.safetensors' --include '*.json' --include 'chat_template.jinja'
 hf download meta-models/Muse-Glimmer-1.5-30B-assistant --revision f8417c127ef82fd30337acd210ea2a89c9f9f65c
 just up glimmer
 ```
@@ -190,31 +190,34 @@ are temperature 1, top-p 0.95 and top-k 64.
 
 ### Precision, performance and context
 
-- `fp8_per_channel` quantizes the 260 text projections at load time, with
-  per-channel FP8 weights and dynamic per-token FP8 activations. This is not
-  GGUF Q8 or a 4-bit checkpoint. The vision encoder, embeddings, output head,
-  assistant and KV cache stay BF16. The model pair used 19.5 GiB per GPU.
+- vLLM loads Syvorai's packed INT8 text projections and output head directly
+  from safetensors. Activations, embeddings, vision, norms and KV cache stay
+  BF16. There is no online FP8 quantization, weight editing or BF16 head
+  substitution. The original [Meta BF16 target](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/tree/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa)
+  is not required. The model pair used 18.9 GiB per GPU before KV allocation.
+- `--hf-overrides` adds `re:.*vision_encoder.*` to the checkpoint's
+  quantization exclusions. vLLM uses that name for Meta's `vision_tower`;
+  without the exclusion it expects packed weights for BF16 vision layers.
+  When updating the target revision, copy its full `quantization_config`
+  and append just this exclusion. An `ignore`-only override loses the
+  `ParallelLMHead` quantization metadata.
 - Both decoders use Triton attention. The target has 13 global layers and
   39 layers with a 2,048-token sliding window. At TP=2, global BF16 KV costs
   6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
   after warmup; check `/v1/models` for the actual limit. The 1,024-token
-  prefill chunks left 1,122,994 KV tokens on this host. That pool is shared
-  across requests, not a million tokens per concurrent user. A cold
-  `just retrieval glimmer 1040000` recovered all three codes from a
-  **1,040,212-token prompt** in 20m34s including decode, without preemption.
-  The shorter 131K check below takes about a minute.
-- On two R9700s at 230 W each, a sweep over four greedy chat/code prompts
-  (384 output tokens each, low effort, concurrency 1) gave 24 tok/s without
-  speculation and 49 / 52 / 52 / 64 / 67 tok/s with 3 / 5 / 7 / 11 / 15
-  DFlash2 tokens using the default rowwise FP8 kernel. Selecting channelwise
-  FP8 instead and using 15 probabilistic proposals gave **75 tok/s** on
-  those prompts, **183 tok/s** aggregate at four requests. Less predictable
-  text accepts fewer drafts: the history essay in `just smoke glimmer`
-  measured about 45 / 85 / 140 tok/s at 1 / 2 / 4 requests.
-- Prefill measured about 3,260 tok/s at 8K and 2,850 tok/s at 64K. WikiText-2
-  perplexity was **7.3513** versus **7.3235** with Transformers BF16 on the
-  same 32 windows, with 95.76% top-1 token agreement. The default rowwise
-  path measured 7.3441 but was slower at single-request decode.
+  prefill chunks left 1,278,302 KV tokens on this host. That pool is shared
+  across requests, not a million tokens per concurrent user. W8A16 recovered
+  all three codes from a 131,282-token prompt in 68 seconds including decode.
+  The previous million-token retrieval run used FP8, not W8A16.
+- On two R9700s at 230 W each with 15 probabilistic DFlash2 proposals,
+  four greedy chat/code prompts (384 output tokens each, low effort) gave
+  **78.5 tok/s** at one request and **187 tok/s** aggregate at four. At 8K,
+  prefill dropped from 3,334 tok/s with online FP8 to 2,538 tok/s with W8A16.
+- WikiText-2 perplexity was **7.3320** versus **7.3235** with Transformers
+  BF16 on the same 32 windows. Across 65,472 WikiText, code and math tokens,
+  W8A16 reduced mean absolute logprob error relative to BF16 from 0.0630
+  to 0.0293 compared with online FP8. This measures numerical fidelity,
+  not a 53% improvement in task accuracy.
 
 ## Regression checks
 
