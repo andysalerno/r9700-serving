@@ -1,0 +1,56 @@
+--- a/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py
++++ b/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py
+@@ -165,6 +165,37 @@
+ _GROUPED_LARGE_M_CONFIG = (128, 64, 256, 4, 1)
+
+
++# Glimmer TP2, gfx1201: (M, N, K) -> (BLOCK_M, BLOCK_N, BLOCK_K, warps).
++# DFlash2 verifies 16 rows per request and drafts 15 with the shared head.
++_GLIMMER_TILES = {
++    (16, 2304, 6656): (16, 16, 256, 1),
++    (16, 2048, 6656): (16, 16, 256, 1),
++    (16, 6656, 2048): (16, 32, 256, 2),
++    (16, 19968, 6656): (16, 64, 256, 4),
++    (16, 6656, 9984): (16, 64, 256, 2),
++}
++for _m in (48, 64):
++    _GLIMMER_TILES[_m, 2304, 6656] = (32, 32, 256, 2)
++    _GLIMMER_TILES[_m, 2048, 6656] = (32, 32, 256, 2)
++    _GLIMMER_TILES[_m, 6656, 2048] = (32, 64, 128, 4)
++    _GLIMMER_TILES[_m, 19968, 6656] = (64, 128, 128, 4)
++    _GLIMMER_TILES[_m, 6656, 9984] = (32, 64, 64, 4)
++for _m in (15, 16, 30, 32, 45, 48, 60, 64):
++    _GLIMMER_TILES[_m, 101024, 6656] = (
++        (16, 64, 256, 4) if _m <= 32 else (64, 128, 128, 4)
++    )
++for _m in (1024, 2048):
++    for _n, _k in (
++        (2304, 6656),
++        (2048, 6656),
++        (6656, 2048),
++        (19968, 6656),
++        (6656, 9984),
++    ):
++        _GLIMMER_TILES[_m, _n, _k] = (128, 128, 64, 4)
++_GLIMMER_TILES[1024, 2304, 6656] = (64, 128, 64, 4)
++
++
+ def _get_config(num_rows: int, grouped: bool = False) -> dict[str, int]:
+     configs = _GROUPED_TILE_CONFIGS if grouped else _TILE_CONFIGS
+     tile: tuple[int, ...] = _GROUPED_LARGE_M_CONFIG if grouped else _LARGE_M_CONFIG
+@@ -232,6 +263,15 @@
+     if M == 0:
+         return c
+
++    if config is None and not group_size and a.dtype == torch.bfloat16 and _on_gfx1x():
++        from vllm.platforms.rocm import on_gfx1201
++
++        tile = _GLIMMER_TILES.get((M, N, K))
++        if tile is not None and on_gfx1201():
++            bm, bn, bk, warps = tile
++            config = dict(
++                BLOCK_M=bm, BLOCK_N=bn, BLOCK_K=bk, num_warps=warps, num_stages=1
++            )
+     cfg = config if config is not None else _get_config(M, group_size > 0)
+     block_k = cfg["BLOCK_K"]
+     scale_k = min(block_k, group_size) if group_size else block_k

@@ -168,8 +168,10 @@ Inkling's caches only. Glimmer's compilation caches live separately under
 
 ## Muse Glimmer 1.5 30B
 
-`compose.glimmer.yaml` changes the command and compilation cache mounts for
-Glimmer only. It uses the same pinned vLLM image as Inkling. Allow about 39 GB
+`compose.glimmer.yaml` selects the `glimmer` build target, serving arguments
+and separate compilation caches. The `-glimmer` image extends the same pinned
+runtime as Inkling with [W8A16 launch settings](patches/glimmer-w8a16.patch).
+The default image does not include the patch. Allow about 39 GB
 of disk for [Syvorai's W8A16 checkpoint](https://huggingface.co/syvorai/Muse-Glimmer-1.5-30B-W8A16/tree/d373267b378cb39deb8f488cea2d5ce89c69e0d1)
 and [Meta's BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
 For a slow connection, prefetch both before starting the service:
@@ -204,20 +206,47 @@ are temperature 1, top-p 0.95 and top-k 64.
 - Both decoders use Triton attention. The target has 13 global layers and
   39 layers with a 2,048-token sliding window. At TP=2, global BF16 KV costs
   6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
-  after warmup; check `/v1/models` for the actual limit. The 1,024-token
-  prefill chunks left 1,278,302 KV tokens on this host. That pool is shared
-  across requests, not a million tokens per concurrent user. W8A16 recovered
-  all three codes from a 131,282-token prompt in 68 seconds including decode.
+  after warmup; check `/v1/models` for the actual limit. The 2,048-token
+  prefill chunks left 1,222,233 KV tokens on this host (1,278,302 with 1,024).
+  That pool is shared across requests, not a million tokens per concurrent
+  user. W8A16 recovered all three codes from a 131,282-token prompt.
   The previous million-token retrieval run used FP8, not W8A16.
-- On two R9700s at 230 W each with 15 probabilistic DFlash2 proposals,
-  four greedy chat/code prompts (384 output tokens each, low effort) gave
-  **78.5 tok/s** at one request and **187 tok/s** aggregate at four. At 8K,
-  prefill dropped from 3,334 tok/s with online FP8 to 2,538 tok/s with W8A16.
 - WikiText-2 perplexity was **7.3320** versus **7.3235** with Transformers
   BF16 on the same 32 windows. Across 65,472 WikiText, code and math tokens,
   W8A16 reduced mean absolute logprob error relative to BF16 from 0.0630
   to 0.0293 compared with online FP8. This measures numerical fidelity,
   not a 53% improvement in task accuracy.
+
+### R9700 tuning
+
+The stock Triton W8A16 settings were tuned for vocabulary projections on
+`gfx1151`. Glimmer instead spends most of its time on narrower projections.
+The patch changes tile sizes, warps and pipeline depth for measured `gfx1201`
+TP2 shapes only. It keeps the existing kernel, scales, precision, HIP
+small-batch path and explicit tuning overrides. The shared output head sees
+15 draft and 16 verification rows per request. Unlisted shapes use stock
+settings. New shapes can incur one-time JIT compilation.
+
+Warm results on two 230 W R9700s, 15 probabilistic DFlash2 proposals:
+
+| Workload | Stock, 1K chunks | Tuned, 2K chunks |
+|---|---:|---:|
+| Decode, 1 request | 82.6 tok/s | 92.3 tok/s |
+| Decode, 4 requests (aggregate) | 194.9 tok/s | 218.3 tok/s |
+| Prefill, 8K | 2,542 tok/s | 2,705 tok/s |
+| Prefill, 64K | 2,273 tok/s | 2,414 tok/s |
+
+Decode used the same four greedy chat/code prompts, 384 tokens each, low
+effort. Prefill used fresh prefixes and one output token. DFlash acceptance
+varies by prompt, so `just smoke glimmer` gives different rates. Stock and
+tuned runs matched top-1 tokens and observed-token logprobs at all 65,472
+WikiText, code and math positions, and at 21,498 positions across chunk
+boundaries. AITER unified attention on the target did not improve decode;
+the non-causal drafter stayed on Triton throughout.
+
+After updating vLLM or Triton, run `just check-glimmer-tiles` with the
+service stopped. It builds the Glimmer target and compares every override
+against the original Triton launch, requiring exact BF16 outputs.
 
 ## Regression checks
 

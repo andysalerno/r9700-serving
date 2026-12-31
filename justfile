@@ -27,6 +27,10 @@ clear-vllm-caches:
 build:
     podman compose --env-file env/env.fullbuild build
 
+# Compare tuned W8A16 kernels with stock on a free R9700.
+check-glimmer-tiles:
+    podman compose --env-file env/env.fullbuild -f compose.yaml -f compose.glimmer.yaml run --build --rm --no-deps -T -v "$PWD/tests:/tests:ro" --entrypoint python vllm /tests/glimmer_tiles.py
+
 # Switch models on the same endpoint. Chat UI restarts when vLLM is replaced.
 [arg("model", pattern="inkling|glimmer")]
 up model="inkling":

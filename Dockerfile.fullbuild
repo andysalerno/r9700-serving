@@ -287,3 +287,13 @@ WORKDIR /workspace
 EXPOSE 8000
 
 ENTRYPOINT ["vllm", "serve"]
+
+# Specialize only the Glimmer image, without recompiling the shared wheel.
+FROM runtime AS glimmer
+COPY patches/glimmer-w8a16.patch /tmp/glimmer-w8a16.patch
+RUN cd "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+    && git apply /tmp/glimmer-w8a16.patch \
+    && rm /tmp/glimmer-w8a16.patch
+
+# Untargeted builds (including Inkling) use the original runtime.
+FROM runtime AS fullbuild
