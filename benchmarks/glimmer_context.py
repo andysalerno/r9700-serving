@@ -41,6 +41,7 @@ def metrics():
             "num_preemptions_total",
             "kv_cache_usage_perc",
             "spec_decode_num_drafts_total",
+            "spec_decode_num_verified_tokens_total",
             "spec_decode_num_accepted_tokens_total",
         )
     }
@@ -121,6 +122,7 @@ def chat(doc, suffix, salt, limit, prime=False, started=None):
     if not prime and len(tokens) != limit:
         raise RuntimeError(f"Short generation: {len(tokens)} of {limit}")
     return {
+        "start": start,
         "ttft": arrivals[0][0] - start,
         "prompt": usage["prompt_tokens"],
         "cached": usage["prompt_tokens_details"]["cached_tokens"],
@@ -212,6 +214,10 @@ def decode(size, histories, mixed=False):
     drafts = (
         after["spec_decode_num_drafts_total"] - before["spec_decode_num_drafts_total"]
     )
+    verified = (
+        after["spec_decode_num_verified_tokens_total"]
+        - before["spec_decode_num_verified_tokens_total"]
+    )
     accepted = (
         after["spec_decode_num_accepted_tokens_total"]
         - before["spec_decode_num_accepted_tokens_total"]
@@ -224,6 +230,18 @@ def decode(size, histories, mixed=False):
         ) / (last - first)
     peak = max(s["num_requests_running"] for _, _, s in samples)
     phase = "independent" if count > 1 and args.independent else "shared"
+    injection = {}
+    if mixed:
+        # Count gaps that straddle either boundary of the incoming prefill.
+        pauses = [
+            (b[0] - a[0]) * 1000
+            for s in streams[:3]
+            for a, b in itertools.pairwise(s)
+            if a[0] < streams[3][0][0] and b[0] > rows[3]["start"]
+        ]
+        if not pauses or rows[3]["prompt"] - rows[3]["cached"] < 8192:
+            raise RuntimeError("Expected 8K of fresh input during ongoing decode")
+        injection["prefill_pause_ms"] = round(max(pauses), 2)
     emit(
         size=size,
         phase="mixed" if mixed else phase,
@@ -239,6 +257,7 @@ def decode(size, histories, mixed=False):
         gap_ms_p50_p95=[round(gaps[int(len(gaps) * p)], 2) for p in (0.5, 0.95)]
         if gaps
         else None,
+        verified=round(verified / drafts, 2) if drafts else None,
         accepted=round(accepted / drafts, 2) if drafts else None,
         wall_ms_per_round=round(
             (max(s[-1][0] for s in streams) - start) * 1000 * count / drafts, 2
@@ -255,6 +274,7 @@ def decode(size, histories, mixed=False):
             ),
             2,
         ),
+        **injection,
     )
     if (
         not drafts

@@ -20,7 +20,9 @@ request uses a fresh salt, with three verification codes at 10%, 50% and
 90% depth. On the same prefix, time one and then four concurrent streams
 with different suffixes. Check actual cache hits and scheduler concurrency.
 Decode throughput counts only tokens received while **all** streams are
-generating. Report per-stream rates too. Gaps are between nonempty streamed
+generating. `verified` and `accepted` are per draft round across the entire
+request group, including ramp-up and drain. Report per-stream rates too.
+Gaps are between nonempty streamed
 chunks, not individual tokens (one speculative step can emit several tokens).
 GPU joules/token is an estimate from both cards' sampled board power during
 the overlap, excluding host power and prefill.
@@ -257,3 +259,49 @@ Use adaptive verification on this branch for the C4 improvement. For a
 mostly single-user workload, remove `enable_adaptive_verification` from
 the Glimmer speculative config to recover fixed-width behavior. This
 setting does not apply to Inkling.
+
+### Win 4: smaller pauses during competing prefills
+
+```sh
+python3 benchmarks/glimmer_context.py --tokens 384 --mixed --verify 256 512
+```
+
+Same adaptive image and shared prefix for three ongoing readers and an
+arriving fourth reader with 8K new input. Each row is one run. Compare
+these rates with one another, not with the 128-output screen above:
+acceptance fell as the essay continued. The table uses `max_gap_ms` over
+the entire run. For both capped trials it equaled `prefill_pause_ms`, the
+longest gap on an existing stream overlapping the fourth request's prefill.
+TTFT is measured from that request's submission, including tokenization.
+
+| Ki | Per-request cap | Longest pause (ms) | Incoming TTFT (s) | Mixed overlap tok/s |
+|---:|---:|---:|---:|---:|
+| 256 | None | 1,643 | 7.46 | 125.4 |
+| 256 | 1,024 | 937 | 8.23 | 124.1 |
+| 256 | 512 | 533 | 9.25 | 119.8 |
+| 512 | None | 2,495 | 11.48 | 98.0 |
+| 512 | 1,024 | 1,416 | 12.64 | 99.1 |
+| 512 | 512 | 813 | 14.28 | 98.3 |
+
+Choose `--long-prefill-token-threshold 1024` for Glimmer: **43% shorter
+worst pauses** at both lengths for about 10% more incoming TTFT. A 512
+cap cut the longest pauses by 67-68% but added 24% to TTFT. Leave
+the total batch budget at 2,048. When only one
+request is eligible, the scheduler ignores the threshold: 256K and 512K
+cold TTFT stayed within 0.3 s of the uncapped times. No preemptions;
+all cold retrievals and 24/24 tagged follow-ups passed.
+
+With the 1,024 cap and four independent 8K histories, the longest mixed
+pause was 465 ms with 3.94 s incoming TTFT. Reasoning, streamed tools and
+4096px image cache isolation passed; all 65,472 scored positions matched
+the original W8A16 prefill top-1 and observed-token logprobs exactly.
+
+### W8A16 layout screen: leave the weights alone
+
+On one R9700, replay the five TP2 projection shapes with and without 128
+bytes of row padding, using identical INT8 values, scales and BF16 inputs.
+All outputs were exact. Summed kernel medians fell from 11.53 to 11.44 ms
+at 2,048 rows but rose from 432 to 434 us at 32 rows. At 1,056 rows (a
+representative mixed batch), reusing the 2K tiles took 6.09 vs 6.15 ms
+stock, or 6.07 ms with padding. These small kernel-only differences do
+not justify more weight memory or new overrides.

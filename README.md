@@ -211,6 +211,9 @@ are temperature 1, top-p 0.95 and top-k 64.
   6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
   after warmup; check `/v1/models` for the actual limit. The 2,048-token
   prefill chunks left 1,202,583 KV tokens on this host with adaptive verification.
+  When requests compete, `--long-prefill-token-threshold 1024` caps each
+  prefill per step. This shortens interruptions to other streams at the
+  cost of a longer wait for the new request's first token.
   That pool is shared across requests, not a million tokens per concurrent
   user. W8A16 recovered all three codes from a 131,282-token prompt.
   The previous million-token retrieval run used FP8, not W8A16.
