@@ -211,12 +211,14 @@ are temperature 1, top-p 0.95 and top-k 64.
   6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
   after warmup; check `/v1/models` for the actual limit. The 2,048-token
   prefill chunks left 1,202,583 KV tokens on this host with adaptive verification.
+  That pool is shared: four distinct 256K histories fit, but with four
+  distinct 512K histories two had to wait. Four readers can share the
+  same cached million-token prefix. W8A16 retrieved all three codes from
+  a 1,046,732-token prompt (20 min cold, 2.47 s to first token for one
+  cached reader).
   When requests compete, `--long-prefill-token-threshold 1024` caps each
   prefill per step. This shortens interruptions to other streams at the
   cost of a longer wait for the new request's first token.
-  That pool is shared across requests, not a million tokens per concurrent
-  user. W8A16 recovered all three codes from a 131,282-token prompt.
-  The previous million-token retrieval run used FP8, not W8A16.
 - WikiText-2 perplexity was **7.3320** versus **7.3235** with Transformers
   BF16 on the same 32 windows. Across 65,472 WikiText, code and math tokens,
   W8A16 reduced mean absolute logprob error relative to BF16 from 0.0630
@@ -233,7 +235,8 @@ small-batch path and explicit tuning overrides. The shared output head sees
 15 draft and up to 16 verification rows per request. Unlisted shapes use stock
 settings. New shapes can incur one-time JIT compilation.
 
-Warm results on two 230 W R9700s, 15 probabilistic DFlash2 proposals:
+Warm results from the initial W8A16 tuning, before the long-context
+changes, on two 230 W R9700s with 15 probabilistic DFlash2 proposals:
 
 | Workload | Stock, 1K chunks | Tuned, 2K chunks |
 |---|---:|---:|
@@ -256,9 +259,12 @@ the GPU. The 2K sliding windows stay unsplit. Full 2K global prefill chunks
 share each KV tile across eight query positions. This keeps BF16 KV and the
 15-token drafter. The fork's `adaptive_verification_min_batch_size: 2`
 keeps full verification for one reader and lets vLLM trim the number
-checked per step for concurrent readers. Changes in batch shape and reduction order
-can change a generated token. See the [optimization log](benchmarks/glimmer-long-context.md)
-for measured C1/C4 results, accuracy checks and rejected variants.
+checked per step for concurrent readers. At 512K, the rebuilt image
+delivered 60.1 tok/s for one reader and 138.5 tok/s across four readers
+sharing the prefix, up from 9.3 and 30.7 on the same 128-token benchmark.
+Changes in batch shape and reduction order can change a generated token.
+See the [optimization log](benchmarks/glimmer-long-context.md) for longer
+generations, energy use, accuracy checks and rejected variants.
 
 After updating vLLM or Triton, run `just check-glimmer-tiles` with the
 service stopped. It builds the shared image and compares every override

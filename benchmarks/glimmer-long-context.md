@@ -1,5 +1,8 @@
 # Glimmer 1.5 long-context optimization log
 
+See the [final image results](#final-shared-image-b70f57068e) for the
+complete length sweep, capacity limits and near-million-token run.
+
 Base: llmhost `848c930`, vLLM `250aca6789` (shared RDNA4 image). Work on
 `models/glimmer-long-context` and the corresponding `glimmer-long-context`
 fork branch. Keep Syvorai W8A16, BF16 vision, Meta DFlash2 and the Inkling
@@ -378,3 +381,56 @@ All 46 adaptive verification tests passed. The fork's full `ty` hook
 also reports an existing `AttentionMetadata.num_prefill_tokens` error in
 `vllm/models/inkling2/amd/attention.py:391`, reproduced on the clean parent.
 The changed files pass `ty`; no Inkling code or tolerances were changed.
+
+## Final shared image: b70f57068e
+
+Rebuilt from the published SHA, with no development mounts. Run
+`just up glimmer` and the baseline command with `--verify`; for the last
+column also use `--independent` through 256 Ki. The shared and independent
+runs below reused the first primed document. These are the shorter **128
+output** runs, in tok/s, to compare with the initial stock table.
+
+| Ki | Cold TTFT (s) | C1 | C4 shared | C4 independent |
+|---:|---:|---:|---:|---:|
+| 2 | 0.86 | 77.7 | 284.9 | 334.8 |
+| 8 | 3.17 | 70.3 | 319.2 | 257.1 |
+| 64 | 27.17 | 65.4 | 217.6 | 237.1 |
+| 128 | 60.57 | 58.0 | 193.2 | 228.3 |
+| 256 | 146.68 | 55.3 | 174.3 | 158.7 |
+| 512 | 397.17 | 60.1 | 138.5 | Does not fit |
+
+At 256K, four independent histories occupied 89.1% of the pool vs 23.1%
+shared. All four hit exactly 262,144 tokens and delivered 34.2-41.6 tok/s
+each. The median gap fell from 210 to 67 ms and board energy from 8.84 to
+2.89 J/token vs the original independent run. Different documents and
+output lengths affect acceptance: the faster 2K independent rate is not
+evidence that reading separate copies of KV is cheaper than sharing it.
+
+At 512K shared, cached TTFT was 1.19 s for one reader and 1.66-2.70 s
+for four. The four readers saw a median gap of 81 ms (p95 81 ms) during
+overlap but a worst gap of 799 ms including the arrival of other requests.
+
+**512K admission check:** prime two distinct histories, then wait until
+both 768-token continuations are streaming before submitting two more
+freshly salted 512K prompts. The server reported two running, two waiting
+and 86.3% KV usage. Cancel the two queued clients after five consecutive
+samples; both original readers finished without preemption. This measures
+admission, not the time to complete four cold requests.
+
+**Near the model limit:** `python3 benchmarks/glimmer_context.py --verify
+--tokens 384 1022` leaves room for the chat template and output. The
+1,046,732-token prompt took 1,205 s to first token cold (868 tok/s) and
+returned all three codes. With 1,046,528 cached tokens, C1 delivered
+34.6 tok/s (2.47 s TTFT) and four readers sharing that prefix delivered
+77.0 tok/s aggregate (3.02-4.80 s TTFT). Across the final sweep, 23/23
+cold documents and 48/48 tagged follow-ups passed with no preemptions.
+
+Both `just up inkling` and `just up glimmer` ran image `549f69302d7b`.
+Inkling kept 786,432 context, 7.4388 live WikiText PPL and 21.2/30.2/37.4
+ms per round at C1/C2/C4. All 36 cached DSpark copies reproduced. Glimmer
+kept 1,048,576 context, 7.3320 PPL and exact logprobs on the same 65,472
+prefill tokens. All 33 W8A16 shapes matched stock exactly. The short
+chat/code control gave 92.0/236.5 tok/s. The rebuilt server scored 40/40
+both greedy and sampled; don't interpret a one-answer difference from the
+previous sample as an accuracy improvement. Both profiles passed reasoning,
+streamed tools, 4096px image cache separation and retrieval.
