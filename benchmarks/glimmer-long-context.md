@@ -255,10 +255,9 @@ screened length. C1 step times were similar but accepted fewer proposals
 and sometimes changed the generated continuation. At 512K C1 throughput
 fell from 60.9 to 52.1 tok/s vs fixed split, still well above stock 9.3.
 The short chat/code control gave 92.8 / 231.7 tok/s vs fixed 93.0 / 220.0.
-Use adaptive verification on this branch for the C4 improvement. For a
-mostly single-user workload, remove `enable_adaptive_verification` from
-the Glimmer speculative config to recover fixed-width behavior. This
-setting does not apply to Inkling.
+Keep adaptive verification for the C4 improvement. The final configuration
+below also restores full-width verification for one reader. Neither
+setting applies to Inkling.
 
 ### Win 4: smaller pauses during competing prefills
 
@@ -305,3 +304,77 @@ at 2,048 rows but rose from 432 to 434 us at 32 rows. At 1,056 rows (a
 representative mixed batch), reusing the 2K tiles took 6.09 vs 6.15 ms
 stock, or 6.07 ms with padding. These small kernel-only differences do
 not justify more weight memory or new overrides.
+
+### Verification follow-up: keep adaptive, reject a fixed 15/7 schedule
+
+Setting `num_speculative_tokens_per_batch_size` to `[[1,1,15],[2,4,7]]`
+instead of adaptive verification restored the single-reader control
+hashes. It also selected a different verification graph at C4: seven
+scheduled proposals run the existing eight-row attention path, unlike
+a variable-length group captured with a 16-row upper bound. All four
+cold and 16 tagged cached retrievals passed. With 128 outputs:
+
+| Ki | C1 tok/s | C4 tok/s | C4 gap (ms) |
+|---:|---:|---:|---:|
+| 8 | 70.5 | 305.0 | 47 |
+| 64 | 65.5 | 182.5 | 57 |
+| 256 | 55.8 | 123.3 | 82 |
+| 512 | 61.0 | 85.3 | 119 |
+
+With 384 outputs, compare adaptive against verifying all 15 on the
+**same image with the 1,024 cap**, before injecting any new input.
+Actual adaptive averages were 11.9 / 7.2 drafts verified per round
+at 256K (C1 / C4) and 7.9 / 7.1 at 512K.
+
+| Ki | Verification | C1 tok/s | C4 tok/s | C1 / C4 GPU J/token |
+|---:|---|---:|---:|---:|
+| 256 | Fixed 15 | 45.9 | 106.9 | 10.0 / 4.3 |
+| 256 | Adaptive | 45.2 | 132.0 | 10.2 / 3.5 |
+| 512 | Fixed 15 | 40.9 | 77.5 | 11.2 / 5.9 |
+| 512 | Adaptive | 40.1 | 104.2 | 11.5 / 4.4 |
+
+Adaptive gave up about 2% at C1 in these longer generations for a
+23-35% C4 gain. The C1 gap in the shorter screen was sensitive to how
+many drafts the target accepted in the first 128 tokens.
+
+### Win 5: full verification for a lone reader (`b70f57068e` in vLLM)
+
+After running both greedy and sampled math through the online estimator,
+the same short chat/code C1 control varied from 79.6 to 91.3 tok/s across
+three runs. The steps were still fast (39-40 ms), but the target accepted
+only 2.14-2.62 drafts/round instead of 2.72. Fixed width at all batch sizes
+would lose the C4 improvement.
+
+Set `adaptive_verification_min_batch_size` to `2` in Glimmer only. Below
+that count the manager takes the full scheduled budget within the existing
+sampler limit. The default is `1` (no change), and both paths use the same
+target sampler and TP synchronization. After the same math workloads, the
+new C1 rates were 89.5, 92.0 and 92.0 tok/s; C4 gave 234.1, 236.6 and
+236.7. All three C1 runs accepted 2.716 drafts/round. All four C1 and C4
+output hashes matched the original fixed-width short control in each run.
+
+Matched **384-token** runs against the original `250aca6789` image,
+with the new manager mounted for qualification on `26f07b4f3c`. C4 is
+aggregate shared-prefix throughput during simultaneous generation.
+
+| Ki | Readers | Original -> tuned tok/s | Median gap (ms) | GPU J/token |
+|---:|---:|---:|---:|---:|
+| 256 | 1 | 12.4 -> 45.5 | 175 -> 49 | 32.0 -> 10.1 |
+| 256 | 4 | 42.3 -> 131.4 | 203 -> 66 | 10.8 -> 3.5 |
+| 512 | 1 | 7.1 -> 40.3 | 304 -> 56 | 53.1 -> 11.4 |
+| 512 | 4 | 24.1 -> 107.3 | 348 -> 79 | 19.1 -> 4.3 |
+
+At 512K each stream delivered 24.7-28.8 tok/s. The target verified 15.0
+proposals per round at C1 and averaged 7.35 at C4. Cold TTFT was 146.6
+and 397.0 s. Injecting 8K into three active readers produced 936/1,422 ms
+pauses with 8.19/12.66 s incoming TTFT at 256K/512K. All cold codes and
+tagged follow-ups passed. No preemptions.
+
+All 65,472 scored prompt positions still matched. The original and tuned
+profiles scored 40/40 on greedy GSM8K and 39/40 on the same subset with
+temperature 1, top-p 0.95, top-k 64, seed 42 and four clients (same miss).
+This is a sampled smoke check, not evidence of identical distributions.
+All 46 adaptive verification tests passed. The fork's full `ty` hook
+also reports an existing `AttentionMetadata.num_prefill_tokens` error in
+`vllm/models/inkling2/amd/attention.py:391`, reproduced on the clean parent.
+The changed files pass `ty`; no Inkling code or tolerances were changed.

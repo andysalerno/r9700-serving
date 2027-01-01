@@ -69,7 +69,7 @@ The dependency pins were reviewed on 2026-12-29:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.34`](https://github.com/ROCm/aiter/commit/012376cd088b9acbcd64067e024da73434197340), the latest release; it needs FlyDSL 0.6.0 |
 | Flash Attention | [`002acd59d115`](https://github.com/ROCm/flash-attention/commit/002acd59d1157adabcbee674b6fb7a08fe0cb449), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`26f07b4f3cb4`](https://github.com/andysalerno/vllm/commit/26f07b4f3cb4191cb3f12ab51746f74a8eb3aa6b) on `andysalerno/vllm` branch `glimmer-long-context`: vLLM main of 2026-12-29 ([`9b304c1f7c41`](https://github.com/vllm-project/vllm/commit/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+g26f07b4f3cb4.rocm102.gfx1201` |
+| vLLM | [`b70f57068e42`](https://github.com/andysalerno/vllm/commit/b70f57068e42090aa5a51ca89d3a9f9b5c0196b4) on `andysalerno/vllm` branch `glimmer-long-context`: vLLM main of 2026-12-29 ([`9b304c1f7c41`](https://github.com/vllm-project/vllm/commit/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+gb70f57068e42.rocm102.gfx1201` |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:ba12d799940790af9934ffa6b2ecf0ed50bcc63afb8c31da8fe642a1594b7662` |
 
 ### Updating the fullbuild pins
@@ -230,7 +230,7 @@ The stock Triton W8A16 settings were tuned for vocabulary projections on
 The fork changes tile sizes, warps and pipeline depth for measured `gfx1201`
 TP2 shapes only. It keeps the existing kernel, scales, precision, HIP
 small-batch path and explicit tuning overrides. The shared output head sees
-15 draft and 16 verification rows per request. Unlisted shapes use stock
+15 draft and up to 16 verification rows per request. Unlisted shapes use stock
 settings. New shapes can incur one-time JIT compilation.
 
 Warm results on two 230 W R9700s, 15 probabilistic DFlash2 proposals:
@@ -254,8 +254,9 @@ On this branch, 16-row Glimmer verification also splits global attention
 across up to 64 KV segments on `gfx1201`, with the active count chosen on
 the GPU. The 2K sliding windows stay unsplit. Full 2K global prefill chunks
 share each KV tile across eight query positions. This keeps BF16 KV and the
-15-token drafter. Adaptive verification trims the number checked per step
-to improve concurrent decode. Changes in batch shape and reduction order
+15-token drafter. The fork's `adaptive_verification_min_batch_size: 2`
+keeps full verification for one reader and lets vLLM trim the number
+checked per step for concurrent readers. Changes in batch shape and reduction order
 can change a generated token. See the [optimization log](benchmarks/glimmer-long-context.md)
 for measured C1/C4 results, accuracy checks and rejected variants.
 
