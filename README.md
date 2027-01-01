@@ -1,38 +1,16 @@
 # vLLM on Radeon AI PRO R9700
 
-> [!NOTE]
-> **Inkling 2 Mini:** the
-> [`models/inkling-2-mini-vllm`](https://github.com/andysalerno/r9700-serving/tree/models/inkling-2-mini-vllm)
-> branch serves [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)
-> (Thinking Machines' original NVFP4/MXFP8 weights) on two R9700s. vLLM
-> releases do not run this model on AMD GPUs yet, so that branch builds vLLM from
-> [`andysalerno/vllm` `inkling2-rdna4`](https://github.com/andysalerno/vllm/tree/inkling2-rdna4).
-> To use it:
->
-> ```sh
-> git switch models/inkling-2-mini-vllm
-> just up
-> ```
->
-> Measured on 2x R9700 (tensor parallel, 589,824-token context, DSpark
-> speculative decoding with three draft tokens):
->
-> | Metric | Result |
-> |---|---|
-> | Decode, 1 / 2 / 4 concurrent requests | ~87 / 142 / 210 tok/s (aggregate) |
-> | Prefill at 64K / 128K tokens | ~3,200-3,500 / ~3,000 tok/s |
-> | Wikitext-2 perplexity | 7.440 (Hugging Face bf16 reference: 7.437) |
->
-> See that branch's README for its settings and caveats.
-
 Build and run vLLM from source for AMD Radeon AI PRO R9700 GPUs on ROCm 10. The
-default configuration targets two R9700s (`gfx1201`) and serves a model through
-vLLM's OpenAI-compatible API, with Hugging Face Chat UI as a frontend.
+default configuration targets two R9700s (`gfx1201`) and serves
+[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) through
+vLLM's OpenAI-compatible API, with Hugging Face Chat UI as a frontend. Switch to
+[Muse Glimmer 1.5 30B](#muse-glimmer-15-30b) on the same GPUs with `just up glimmer`.
 
 ## Requirements
 
 - Podman with `podman compose` (`docker compose` may work, but is untested)
-- [`just`](https://just.systems/)
+- [`just`](https://just.systems/) with argument pattern support (tested with 1.59)
+- Python 3.10+ for the host-side checks
 - One or more R9700 GPUs; the included configuration assumes two
 - A ROCm 10-compatible host AMDGPU driver; see AMD's
   [ROCm compatibility matrix](https://rocm.docs.amd.com/en/docs-10.2.0/compatibility/compatibility-matrix.html)
@@ -42,11 +20,12 @@ vLLM's OpenAI-compatible API, with Hugging Face Chat UI as a frontend.
 The `justfile` provides the complete workflow:
 
 ```sh
-# Optionally build localhost/vllm-fullbuild:0.34.0 ahead of time.
+# Optionally build localhost/vllm-fullbuild:$VLLM_IMAGE_TAG ahead of time.
 just build
 
-# Build the pinned image, start vLLM and Chat UI, and wait for readiness.
-just up
+# Start one model and Chat UI, or switch models. Wait for readiness.
+just up             # Inkling (same as just up inkling)
+just up glimmer     # Muse Glimmer 1.5 30B
 
 # Follow service logs.
 just logs
@@ -59,9 +38,14 @@ The vLLM OpenAI-compatible API is available at
 `http://localhost:8000/v1`, and Chat UI is available at
 `http://localhost:8001`.
 
+Both profiles run from `main` using one vLLM service, the same image and
+both cards. Switching replaces the backend, so finish in-flight requests
+first. Use `inkling-2-mini` or `muse-glimmer-1.5` as the
+API model ID. `just logs` and `just down` work for either profile.
+
 `just up` always builds with the current pins (reusing unchanged build layers)
 instead of reusing an old `latest` image. The custom vLLM image is tagged with
-`VLLM_VERSION` and is never pulled from a registry.
+`VLLM_IMAGE_TAG` and is never pulled from a registry.
 
 Chat UI starts only after vLLM's healthcheck passes because it fetches the model
 list during startup. `just up` waits for vLLM to finish loading and warming up
@@ -77,17 +61,17 @@ Build versions and source revisions are pinned in `env/env.fullbuild`. The
 build uses `Dockerfile.fullbuild` to install the pinned PyTorch/ROCm stack and
 compile Flash Attention, AITER, and vLLM for `gfx1201`.
 
-The dependency pins were reviewed on 2026-11-22:
+The dependency pins were reviewed on 2026-12-29:
 
 | Component | Pin |
 |---|---|
-| ROCm | `10.2.0-full` (latest available ROCm 10 image), pinned by digest `sha256:21801c0ba1bc4aba31f81ab11fe576c43daa7f2c7f42bac7baaa4d2f75273f86` |
-| PyTorch / torchvision / torchaudio | `2.14.0` / `0.29.2` / `2.11.1`, all `+rocm10.2.0`, from [AMD's stable wheel index](https://stable.repo.amd.com/rocm/whl-next/) |
+| ROCm | `10.2.0-full` (still the latest ROCm 10 image), pinned by digest `sha256:21801c0ba1bc4aba31f81ab11fe576c43daa7f2c7f42bac7baaa4d2f75273f86` |
+| PyTorch / torchvision / torchaudio | `2.14.0` / `0.29.2` / `2.11.1`, all `+rocm10.2.0`, from [AMD's stable wheel index](https://stable.repo.amd.com/rocm/whl-next/) (still its newest builds that vLLM accepts) |
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
-| AITER | [`v0.1.30`](https://github.com/ROCm/aiter/commit/77ba72b7061a3c76c4f726a50e8edfd2fe2a80e7), the latest release and tip of the `release/v0.1.30` line |
-| Flash Attention | [`aae6770da7df`](https://github.com/ROCm/flash-attention/commit/aae6770da7dfd2bafd57d2d0ee3d1428b62f4334), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | Exact [`v0.34.0` source](https://github.com/vllm-project/vllm/commit/62d4bc3c7e33b1b6c906e233e6af2d3506c482ca), packaged as `0.34.0+rocm102.gfx1201` |
-| Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:3cb93a2a3f53aacf0927f4bfd3114a2eccfefb8e417a6b042f755b42253d2c30` |
+| AITER | [`v0.1.34`](https://github.com/ROCm/aiter/commit/012376cd088b9acbcd64067e024da73434197340), the latest release; it needs FlyDSL 0.6.0 |
+| Flash Attention | [`002acd59d115`](https://github.com/ROCm/flash-attention/commit/002acd59d1157adabcbee674b6fb7a08fe0cb449), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
+| vLLM | [`b70f57068e42`](https://github.com/andysalerno/vllm/commit/b70f57068e42090aa5a51ca89d3a9f9b5c0196b4) on `andysalerno/vllm` branch `rdna4-serving`: vLLM main of 2026-12-29 ([`9b304c1f7c41`](https://github.com/vllm-project/vllm/commit/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+gb70f57068e42.rocm102.gfx1201` |
+| Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:ba12d799940790af9934ffa6b2ecf0ed50bcc63afb8c31da8fe642a1594b7662` |
 
 ### Updating the fullbuild pins
 
@@ -97,10 +81,10 @@ The versions in `env/env.fullbuild` form two different kinds of constraints:
   and Triton wheels form one native stack. Use the matching versions published
   in [AMD's ROCm wheel index](https://stable.repo.amd.com/rocm/whl-next/),
   including the `gfx1201` device wheel, rather than bumping any wheel alone.
-  vLLM v0.34.0 declares PyTorch 2.14 in
-  [`CMakeLists.txt`](https://github.com/vllm-project/vllm/blob/v0.34.0/CMakeLists.txt)
+  vLLM main declares PyTorch 2.14 in
+  [`CMakeLists.txt`](https://github.com/vllm-project/vllm/blob/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3/CMakeLists.txt)
   and requires exactly `torch == 2.14.0` in
-  [`pyproject.toml`](https://github.com/vllm-project/vllm/blob/v0.34.0/pyproject.toml),
+  [`pyproject.toml`](https://github.com/vllm-project/vllm/blob/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3/pyproject.toml),
   so keep PyTorch on 2.14.0 even though AMD also publishes 2.15 wheels.
   CMake warns rather than failing on a ROCm PyTorch version mismatch; the
   declared version is nevertheless the right starting point for this build.
@@ -108,11 +92,9 @@ The versions in `env/env.fullbuild` form two different kinds of constraints:
   ROCm 10.2 image and wheels. torchvision `0.29.2` and torchaudio `2.11.1` are
   AMD's newest ROCm 10.2 builds; both are Python-version-independent wheels
   that accept this PyTorch (`torch>=2.14.0` and `torch>=2.11`).
-  Upstream's [ROCm base Dockerfile](https://github.com/vllm-project/vllm/blob/v0.34.0/docker/Dockerfile.rocm_base)
-  still uses PyTorch 2.13 on ROCm 10.0, and its
-  [TheRock build requirements](https://github.com/vllm-project/vllm/blob/v0.34.0/requirements/build/rock.txt)
-  an older PyTorch 2.12 stack. Do not mix individual pins from those paths with
-  this ROCm 10.2 wheel stack. PyTorch's wheel metadata requires its exact Triton
+  Upstream's [ROCm base Dockerfile](https://github.com/vllm-project/vllm/blob/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3/docker/Dockerfile.rocm_base)
+  uses PyTorch 2.14 on ROCm 10.1. Do not mix individual pins from that path
+  with this ROCm 10.2 wheel stack. PyTorch's wheel metadata requires its exact Triton
   build: torch 2.14.0 on ROCm 10.2 requires Triton 3.9 (`0a6e13e6`), whereas
   upstream's ROCm base images still use the 3.8 commit (`669b31ac`).
 - **Review and rebuild independently:** AITER and Flash Attention are built
@@ -121,15 +103,15 @@ The versions in `env/env.fullbuild` form two different kinds of constraints:
   revisions are *not* guaranteed compatible: check their build requirements
   and GPU support, then rebuild the image and test inference before adopting
   them. AITER tracks its `release/*` branches rather than `main`; the current
-  pin is the published `v0.1.30` release. vLLM v0.34.0's ROCm base Dockerfile
-  pins `v0.1.28.post1`, and vLLM `main` has since moved to `v0.1.29.post1`;
-  `v0.1.30` is newer than either.
-  vLLM's [ROCm runtime requirements](https://github.com/vllm-project/vllm/blob/v0.34.0/requirements/rocm.txt)
+  pin is the published `v0.1.34` release, ahead of the `v0.1.32` used by
+  vLLM `main`'s ROCm base Dockerfile.
+  vLLM's [ROCm runtime requirements](https://github.com/vllm-project/vllm/blob/9b304c1f7c41b7ce21cdb9567279b7c9a3b1b5e3/requirements/rocm.txt)
   are copied from the selected vLLM source and installed at build time;
   preserve their own exact pins and paired-package constraints rather than
   overriding them independently.
 - **Release and unrelated UI:** Keep `VLLM_REF` and `VLLM_VERSION` aligned
-  with the same release. Chat UI is a separate service and can be updated
+  with the same release (or, for a development commit, the version its tree
+  declares). Chat UI is a separate service and can be updated
   independently after checking its image and configuration.
 
 Pip constraints retain the pinned PyTorch/Triton stack throughout the build and
@@ -141,13 +123,10 @@ first, so Flash Attention neither builds nor installs its bundled
 `third_party/aiter`; the image contains only the `AITER_REF` build.
 The native Rust frontend (`vllm-rs`) uses vLLM's pinned toolchain and
 `tools/build_rust.sh`.
-The runtime preloads ROCm PyTorch via `sitecustomize.py` in every Python process,
-including vLLM's model-inspection subprocesses. v0.30.0 added, and v0.34.0
-retains, a ROCm GPU profiling helper in `vllm/env_override.py` that loads
-`libtorch_cpu.so` before PyTorch; with this wheel stack that order registers
-LLVM's `spirv-expand-step` option twice and aborts at startup. Loading PyTorch first avoids the crash,
-but may bypass that helper's early GPU profiling setup. Keep this ordering
-when changing the runtime until the underlying incompatibility is resolved.
+Upstream [vllm-project/vllm#60911](https://github.com/vllm-project/vllm/pull/60911)
+removed the early `libtorch_cpu.so` load that caused duplicate LLVM option
+registration on ROCm. The runtime no longer needs to preload PyTorch via
+`sitecustomize.py`.
 
 ROCm 10.1 also changed two runtime details, and ROCm 10.2 retains both.
 `/opt/rocm/share/amd_smi` is no longer a pip project, so the runtime imports
@@ -158,19 +137,24 @@ libraries, so AITER's runtime JIT failed. The runtime
 puts the base image's complete `/opt/rocm` toolchain first on `PATH`; it uses
 the same clang and HIP versions, and a build-time HIP compile checks it.
 
-`VLLM_REF` selects the source; `VLLM_VERSION` sets the package version and local
-image tag. Keep them aligned when upgrading releases. The historical
+`VLLM_REPO` and `VLLM_REF` select the source; `VLLM_VERSION` sets the package
+version and `VLLM_IMAGE_TAG` the local image tag. Maintain both models on
+the fork's [`rdna4-serving`](https://github.com/andysalerno/vllm/tree/rdna4-serving)
+branch. Push the fork commit before pinning its SHA on this repository's
+`main`, update the image tag, and run both profiles' regression checks
+against the resulting image. Use `archive/` tags for rollback points. The historical
 configurations under `archive/` are not updated.
 
-Runtime settings are in `compose.yaml`, including the model, vLLM command-line
+Runtime settings are in `compose.yaml`, including the default model, vLLM command-line
 arguments, GPU count, ports, and mounted caches. The default model is
-`Qwen/Qwen3.8-27B-FP8` with tensor parallelism set to two GPUs, FP8 KV cache,
-AITER unified attention, and three-token MTP speculative decoding.
+`thinkingmachines/Inkling-2-Mini`; see [Inkling 2 Mini](#inkling-2-mini).
 
 The runtime environment is split between:
 
 - `env/2xr9700.vllm.common` for the two-GPU ROCm configuration
-- `env/aiter-unified-attention.env` for AITER unified attention
+- `env/aiter-unified-attention.env` for AITER unified attention (used by
+  models served through vLLM's attention backends; Inkling 2 brings its own
+  kernels and does not use it)
 
 Edit these files and `compose.yaml` to match your hardware and model before
 building or starting the services.
@@ -182,7 +166,281 @@ and TVM FFI caches, run:
 just clear-vllm-caches
 ```
 
-The Hugging Face model cache is intentionally preserved.
+The Hugging Face model cache is intentionally preserved. This recipe clears
+Inkling's caches only. Glimmer's compilation caches live separately under
+`~/.cache/llmhost-glimmer/`.
+
+## Muse Glimmer 1.5 30B
+
+`compose.glimmer.yaml` overrides only the serving arguments and compilation
+cache mounts. The shared vLLM wheel already includes the fork's
+[W8A16 launch settings](https://github.com/andysalerno/vllm/blob/250aca678923c95dd76bccb140fb90a552030c93/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py).
+Allow about 39 GB
+of disk for [Syvorai's W8A16 checkpoint](https://huggingface.co/syvorai/Muse-Glimmer-1.5-30B-W8A16/tree/d373267b378cb39deb8f488cea2d5ce89c69e0d1)
+and [Meta's BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
+For a slow connection, prefetch both before starting the service:
+
+```sh
+hf download syvorai/Muse-Glimmer-1.5-30B-W8A16 --revision d373267b378cb39deb8f488cea2d5ce89c69e0d1 \
+  --include 'w8a16-*.safetensors' --include '*.json' --include 'chat_template.jinja'
+hf download meta-models/Muse-Glimmer-1.5-30B-assistant --revision f8417c127ef82fd30337acd210ea2a89c9f9f65c
+just up glimmer
+```
+
+The profile accepts text and one image per prompt (up to 4,096 image tokens),
+not video. The target encodes the image; the drafter does not receive external
+image embeddings. The `muse_glimmer` parsers expose `reasoning` and streamed
+`tool_calls`. The checkpoint defaults to `xhigh` reasoning; use
+`"reasoning_effort":"low"` for interactive requests. Meta's sampling defaults
+are temperature 1, top-p 0.95 and top-k 64.
+
+### Precision, performance and context
+
+- vLLM loads Syvorai's packed INT8 text projections and output head directly
+  from safetensors. Activations, embeddings, vision, norms and KV cache stay
+  BF16. There is no online FP8 quantization, weight editing or BF16 head
+  substitution. The original [Meta BF16 target](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/tree/4bc2b4050e6e7ea0d989131dbe55d7eb5b1a72aa)
+  is not required. The model pair used 18.9 GiB per GPU before KV allocation.
+- `--hf-overrides` adds `re:.*vision_encoder.*` to the checkpoint's
+  quantization exclusions. vLLM uses that name for Meta's `vision_tower`;
+  without the exclusion it expects packed weights for BF16 vision layers.
+  When updating the target revision, copy its full `quantization_config`
+  and append just this exclusion. An `ignore`-only override loses the
+  `ParallelLMHead` quantization metadata.
+- Both decoders use Triton attention. The target has 13 global layers and
+  39 layers with a 2,048-token sliding window. At TP=2, global BF16 KV costs
+  6.5 GiB per card for 1,048,576 tokens. `--max-model-len auto` fits the cache
+  after warmup; check `/v1/models` for the actual limit. The 2,048-token
+  prefill chunks left 1,202,583 KV tokens on this host with adaptive verification.
+  That pool is shared: four distinct 256K histories fit, but with four
+  distinct 512K histories two had to wait. Four readers can share the
+  same cached million-token prefix. W8A16 retrieved all three codes from
+  a 1,046,732-token prompt (20 min cold, 2.47 s to first token for one
+  cached reader).
+  When requests compete, `--long-prefill-token-threshold 1024` caps each
+  prefill per step. This shortens interruptions to other streams at the
+  cost of a longer wait for the new request's first token.
+- WikiText-2 perplexity was **7.3320** versus **7.3235** with Transformers
+  BF16 on the same 32 windows. Across 65,472 WikiText, code and math tokens,
+  W8A16 reduced mean absolute logprob error relative to BF16 from 0.0630
+  to 0.0293 compared with online FP8. This measures numerical fidelity,
+  not a 53% improvement in task accuracy.
+
+### R9700 tuning
+
+The stock Triton W8A16 settings were tuned for vocabulary projections on
+`gfx1151`. Glimmer instead spends most of its time on narrower projections.
+The fork changes tile sizes, warps and pipeline depth for measured `gfx1201`
+TP2 shapes only. It keeps the existing kernel, scales, precision, HIP
+small-batch path and explicit tuning overrides. The shared output head sees
+15 draft and up to 16 verification rows per request. Unlisted shapes use stock
+settings. New shapes can incur one-time JIT compilation.
+
+Warm results from the initial W8A16 tuning, before the long-context
+changes, on two 230 W R9700s with 15 probabilistic DFlash2 proposals:
+
+| Workload | Stock, 1K chunks | Tuned, 2K chunks |
+|---|---:|---:|
+| Decode, 1 request | 82.6 tok/s | 92.3 tok/s |
+| Decode, 4 requests (aggregate) | 194.9 tok/s | 218.3 tok/s |
+| Prefill, 8K | 2,542 tok/s | 2,705 tok/s |
+| Prefill, 64K | 2,273 tok/s | 2,414 tok/s |
+
+Decode used the same four greedy chat/code prompts, 384 tokens each, low
+effort. Prefill used fresh prefixes and one output token. DFlash acceptance
+varies by prompt, so `just smoke glimmer` gives different rates. Stock and
+tuned runs matched top-1 tokens and observed-token logprobs at all 65,472
+WikiText, code and math positions, and at 21,498 positions across chunk
+boundaries. AITER unified attention on the target did not improve decode;
+the non-causal drafter stayed on Triton throughout.
+
+The fork's 16-row Glimmer verification also splits global attention
+across up to 64 KV segments on `gfx1201`, with the active count chosen on
+the GPU. The 2K sliding windows stay unsplit. Full 2K global prefill chunks
+share each KV tile across eight query positions. This keeps BF16 KV and the
+15-token drafter. The fork's `adaptive_verification_min_batch_size: 2`
+keeps full verification for one reader and lets vLLM trim the number
+checked per step for concurrent readers. At 512K, the rebuilt image
+delivered 60.1 tok/s for one reader and 138.5 tok/s across four readers
+sharing the prefix, up from 9.3 and 30.7 on the same 128-token benchmark.
+Changes in batch shape and reduction order can change a generated token.
+See the [optimization log](benchmarks/glimmer-long-context.md) for longer
+generations, energy use, accuracy checks and rejected variants.
+
+After updating vLLM or Triton, run `just check-glimmer-tiles` with the
+service stopped. It builds the shared image and compares every override
+against the original Triton launch, requiring exact BF16 outputs.
+
+## Regression checks
+
+Run on an otherwise idle host. The live checks default to Inkling; pass
+`glimmer` for the Glimmer service.
+
+```sh
+just check glimmer              # speculative steps, HIP queues and both PCIe links
+just quality glimmer            # WikiText-2 prompt logprobs vs BF16 reference
+just smoke glimmer              # reasoning, streamed tool, images, 1/2/4-request decode
+just retrieval glimmer 131072   # three codes at 10%, 50%, 90% of a fresh prompt
+
+just up inkling
+just check
+just quality
+just smoke
+just retrieval inkling 64000
+just down
+just regress-inkling            # requires the built image and both GPUs free
+```
+
+`just regress-inkling` tests target-only perplexity and runs the DSpark
+same-step prefix test with deterministic batching. Twelve prompts each have
+four simultaneous copies. Each of the 36 copies taking a 384-token cache hit
+must reproduce its tokens and logprobs across four runs. The live quality
+check also scores the running server **with** its drafter enabled. Both use
+the first 32 non-overlapping 1,024-token windows of the pinned raw WikiText-2
+test split, without adding special tokens. The speed limits are for this host,
+not portable performance expectations.
+
+## Inkling 2 Mini
+
+vLLM v0.36.0 includes Inkling 2 Mini's RDNA4 support
+([vllm-project/vllm#70848](https://github.com/vllm-project/vllm/pull/70848),
+built on this fork's port and on the MI300/MI355 port
+[#67685](https://github.com/vllm-project/vllm/pull/67685)). The image builds vLLM from
+[`andysalerno/vllm` branch `rdna4-serving`](https://github.com/andysalerno/vllm/tree/rdna4-serving).
+Its Inkling changes on top of vLLM main of 2026-12-29 are:
+
+- The tail-only short-conv state cache with prefix hits and shared-prefix
+  junction caching (see the settings list below).
+  Upstream keeps it as a plain sliding window, which reserves about a quarter
+  of the KV pool for in-flight chunks.
+- Attention projections through vLLM's ROCm GEMM dispatch
+  ([#72267](https://github.com/vllm-project/vllm/pull/72267), open): 3.8%
+  shorter decode steps at one request.
+- The NVFP4 expert GEMV for up to 4 rows. Upstream caps it at 2 rows, which
+  makes a single request's decode step 12% longer here (DSpark puts 4 rows
+  per step through the experts).
+- Image profiling up to the model card's 4096 px per side; upstream sizes the
+  encoder cache for 2048 px and rejects larger images.
+
+The changes are Python and Triton only. It serves Thinking Machines'
+checkpoint as published (NVFP4 and MXFP8 experts); the expert GEMMs decode
+those weights exactly and keep the activations in bf16.
+
+The service runs tensor parallelism over both GPUs with a 786,432-token
+context and DSpark speculative decoding with three draft tokens.
+
+| Measurement (2x R9700, TP=2) | Result |
+|---|---|
+| Wikitext-2 perplexity (32x1024 windows) | 7.4367 (top-1 agreement 0.9761 with a Hugging Face bf16 reference, which gives 7.4366) |
+| Needle retrieval | passes at 553,873 tokens (30% and 80% depth) and 738,495 tokens (50%) |
+| Prefill | ~4,600 tok/s at 8K, ~3,850 tok/s at 64K, ~3,000 tok/s at 128K (64K and below measured with both GPUs at PCIe 5.0 x8; ~7% lower when GPU1's link trains at 4.0) |
+| Decode, chat, 1 / 2 / 4 requests | ~95 / 155 / 230 tok/s (aggregate) |
+| Decode without DSpark, 1 / 2 / 4 requests | ~64 / 111 / 172 tok/s (measured before `GPU_MAX_HW_QUEUES=1`) |
+| 261,386-token prompt, 1 request | prefill 2,151 tok/s (122 s to first token), decode 78 tok/s |
+| 523,432-token prompt, 1 request | prefill 1,461 tok/s (358 s to first token), decode 52 tok/s |
+| 779,755-token prompt, 1 request | prefill 1,110 tok/s (702 s to first token), decode 46 tok/s |
+
+The long-context rows use real source code as the prompt with a request to
+explain it; decode includes DSpark (about 2.2 tokens accepted per step).
+
+On 2026-12-29, with both cards capped at 230 W, the new and previous builds
+both took about 21 / 30 / 38 ms per decode step at 1 / 2 / 4 requests.
+All 36 same-step prefix hits reproduced their greedy tokens and logprobs
+across four runs. A cached prefix need not give bit-identical output to a
+fresh prefill. With a 60,224-token shared prefix, cached and uncached
+outputs diverged at the tenth generated token on both builds, with identical
+logprobs across builds at that position.
+
+Settings that matter on these GPUs:
+
+- `GPU_MAX_HW_QUEUES=1` puts each worker's HIP streams on one hardware
+  queue. With HIP's default of several queues, decode fell at random into a
+  mode ~1.6x slower (each small kernel and each wait on the MoE routing side
+  stream took longer), for seconds to hours: after startup, after idle, after
+  a long prefill. Clocks, power profiles, ASPM, temperatures and CPU placement
+  were the same in both modes. With one queue no run went slow, and decode is
+  4-7% faster than the old fast mode (22.1 vs 23.5 ms per step); prefill is unchanged.
+- `HSA_TOOLS_DISABLE_REGISTER=1` stops an idle CPU burn. With ROCm 10's
+  rocprofiler registration on, one HIP runtime thread per worker polls an HSA
+  signal (`InterruptSignal::WaitRelaxed`) at 100% of a core from startup on,
+  even with no requests: two cores in all
+  ([ROCm/rocm-systems#12431](https://github.com/ROCm/rocm-systems/issues/12431),
+  open). With registration off, the idle service uses ~4% of one core; decode
+  and prefill are unchanged. `rocprofv3` records nothing while it is set.
+- `NCCL_CUMEM_ENABLE=1` and `NCCL_GRAPH_REGISTER=0` replace
+  `NCCL_P2P_DISABLE=1`. Legacy HIP IPC handles fail between the two R9700s,
+  which is why P2P was disabled; RCCL's cuMem path gives PCIe peer-to-peer
+  instead, and graph buffer registration must be off for CUDA graph capture.
+- `--max-num-batched-tokens 2048` with DSpark leaves an 850K-token KV cache
+  (786,432-token context). 1024 frees more for the KV cache but prefills 7-10%
+  slower at 8-32K tokens.
+- The short-conv state (six wide cache groups) backs only each prefill
+  chunk's tail, since the convolutions read just the positions before a step;
+  as a plain sliding window it reserved a quarter of the KV pool for in-flight
+  chunks. Prefix-cache hits cover a chat's earlier turns (the end of the
+  previous prompt). Conversations that share only the start of a prompt (a long
+  system prompt or document) reuse it from the third one on: like plain
+  sliding window, vLLM keeps this state only at prompt ends and shared-prefix
+  junctions, and the scheduler ends a prefill chunk at a junction so its
+  state is backed (a 54K-token shared system prompt: 20 s to first token for
+  the first two conversations, ~4 s after). A request whose prefix hit lands
+  on blocks another request fills in the same step waits one step, since one
+  launch writes and reads the conv state (vllm-project/vllm#70473); before,
+  identical prompts in one batch read it mid-write and diverged.
+- Three DSpark draft tokens beat the checkpoint's seven (~50 tok/s for one
+  request): later block positions are rarely accepted, and each verified token
+  reads more experts.
+- `TORCHINDUCTOR_CACHE_DIR` puts the compiled Triton kernels in the mounted
+  `~/.cache/torchinductor` (vLLM points Triton at the inductor cache, which
+  is otherwise under `/tmp` in the container and lost on restart). The first
+  requests of a new image compile a bounded set of kernels (up to a few
+  seconds each); later restarts reuse them.
+- `cpuset: "0-5,12-17"` keeps vLLM on the Ryzen 9 9900X3D's V-cache CCD of
+  this host. Unpinned, decode at four requests drops to ~160 tok/s; adjust or
+  remove it on other CPUs.
+
+To check that a running service is configured for full speed, run
+`just check`. It confirms `GPU_MAX_HW_QUEUES=1` in the container and times a
+short greedy chat request: one request should take ~21 ms per decode step at
+full clocks (slow mode is ~37 ms). The GPUs' power settings don't affect this:
+the driver defaults work, and so does the COMPUTE power profile
+(`pp_power_profile_mode` 5). If decode is slow with the variable set, check the
+clocks under load with `grep '\*' /sys/class/drm/card{0,1}/device/pp_dpm_sclk`
+(~3.3 GHz expected); a leftover `profile_peak` performance level caps them at
+~2.3 GHz until it is set back to `auto` or the host reboots.
+
+#### PCIe link speed
+
+`just check` also samples both GPUs' PCIe links while it decodes and flags any
+below 32 GT/s. Both GPU slots train at PCIe 5.0 x8 at every boot (the kernel
+log's "available PCIe bandwidth" lines). The GPU's power management then
+switches the link between its levels at run time (`pp_dpm_pcie`: 2.5, 16 and
+32 GT/s), and once GPU1 stayed at the 16 GT/s level for days, even under full
+load, costing ~7% of prefill; decode was not measurably affected. On RDNA4
+(`smu_v14_0_2`) writes to `pp_dpm_pcie` are accepted and ignored, so the link
+level cannot be pinned from sysfs. Clearing the PCIe DPM bit (0x4) of
+`amdgpu.ppfeaturemask` makes the driver set every link level to the slot's
+maximum, so no 16 GT/s level remains:
+
+```bash
+sudo sed -i 's/amdgpu.ras_enable=0/amdgpu.ras_enable=0 amdgpu.ppfeaturemask=0xfff7bffb/' /etc/default/grub
+sudo grub2-mkconfig -o /boot/grub2/grub.cfg   # then reboot
+cat /proc/cmdline | grep -o 'amdgpu.ppfeaturemask=[^ ]*'   # 0xfff7bffb
+cat /sys/class/drm/card{0,1}/device/pp_dpm_pcie   # every level 32.0GT/s
+```
+
+This host has run with it since 2026-12-04. Idle draw with the model loaded is
+unchanged (13 W and 12 W per card), and decode, prefill and `just check` match
+the figures above. A GPU that is runtime-suspended reads "Device or resource
+busy" from these files until something uses it (e.g. `just up`). To undo,
+remove the parameter from `/etc/default/grub`, rerun `grub2-mkconfig`, and
+reboot.
+
+Images are encoded at native resolution, as Thinking Machines' processor
+does: one context token per 40x40-pixel cell, so a 4096x4096 image takes
+10,609 tokens. The model card asks for each dimension between 40 and 4096
+pixels; images up to that many tokens are accepted, larger ones are rejected.
+
 
 ## Archived approach
 

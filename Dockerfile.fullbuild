@@ -184,14 +184,6 @@ RUN mkdir vllm \
     && git -C vllm fetch --depth=1 --no-tags "${VLLM_REPO}" "${VLLM_REF}" \
     && git -C vllm checkout --detach FETCH_HEAD
 
-# COPY patches/vllm/ /patches/vllm/
-
-# RUN cd /src/vllm \
-#     && for patch in /patches/vllm/*.patch; do \
-#          [ -e "$patch" ] || continue; \
-#          git apply "$patch"; \
-#        done
-
 COPY --from=flash-attention-builder /wheels/ /dependency-wheels/
 COPY --from=aiter-builder /wheels/ /dependency-wheels/
 
@@ -281,11 +273,6 @@ ENV SAFETENSORS_FAST_GPU=1
 ENV TORCH_BLAS_PREFER_HIPBLASLT=1
 ENV PYTORCH_NVML_BASED_CUDA_CHECK=1
 ENV TOKENIZERS_PARALLELISM=false
-
-# vLLM 0.30.0+ preloads libtorch_cpu.so before torch, duplicating LLVM option
-# registration on this ROCm stack. Import torch first in every Python process.
-COPY runtime/sitecustomize.py /opt/rocm-python/sitecustomize.py
-ENV PYTHONPATH=/opt/rocm-python
 
 WORKDIR /workspace
 

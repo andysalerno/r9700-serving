@@ -1,0 +1,46 @@
+# Overlay for the same service and ports. Only one model owns the GPUs at a time.
+services:
+  vllm:
+    volumes:
+      - ${HOME}/.cache/llmhost-glimmer/vllm:/root/.cache/vllm:Z
+      - ${HOME}/.cache/llmhost-glimmer/triton:/root/.cache/triton:Z
+      - ${HOME}/.cache/llmhost-glimmer/triton:/root/.triton:Z
+      - ${HOME}/.cache/llmhost-glimmer/torchinductor:/root/.cache/torchinductor:Z
+      - ${HOME}/.cache/llmhost-glimmer/aiter:/root/.aiter:Z
+      - ${HOME}/.cache/llmhost-glimmer/comgr:/root/.cache/comgr:Z
+      - ${HOME}/.cache/llmhost-glimmer/tvm-ffi:/root/.cache/tvm-ffi:Z
+    # vLLM names the BF16 vision_tower "vision_encoder". --hf-overrides
+    # replaces quantization_config, so preserve the entire W8A16 recipe
+    # (including ParallelLMHead) and add only the vision alias to ignore.
+    # Verify all 15 DFlash2 proposals for a lone reader. With two or more
+    # scheduled requests, let vLLM trim verification to fit the batch.
+    # Limit competing prefills to 1K per request; a lone prompt still uses 2K.
+    command: >
+      syvorai/Muse-Glimmer-1.5-30B-W8A16
+      --revision d373267b378cb39deb8f488cea2d5ce89c69e0d1
+      --load-format safetensors
+      --served-model-name muse-glimmer-1.5
+      --host 0.0.0.0 --port 8000
+      -tp 2
+      --dtype bfloat16
+      --hf-overrides '{"quantization_config":{
+      "config_groups":{"group_0":{"format":"pack-quantized","input_activations":null,"output_activations":null,
+      "targets":["Linear","ParallelLMHead"],
+      "weights":{"actorder":null,"dynamic":false,"group_size":null,"num_bits":8,"strategy":"channel","symmetric":true,"type":"int"}}},
+      "format":"pack-quantized","quant_method":"compressed-tensors","quantization_status":"compressed",
+      "kv_cache_scheme":null,"sparsity_config":{},
+      "ignore":["re:.*embed_tokens.*","re:.*vision_tower.*","re:.*vision_adapter.*","re:.*vision_projection.*","re:.*vision_encoder.*"]}}'
+      --attention-backend TRITON_ATTN
+      --max-model-len auto
+      --gpu-memory-utilization 0.94
+      --max-num-batched-tokens 2048
+      --long-prefill-token-threshold 1024
+      --max-num-seqs 4
+      --enable-prefix-caching
+      --enable-prompt-tokens-details
+      --enable-auto-tool-choice
+      --tool-call-parser muse_glimmer
+      --reasoning-parser muse_glimmer
+      --limit-mm-per-prompt '{"image":1,"video":0}'
+      --compilation-config '{"pass_config":{"fuse_norm_quant":false},"cudagraph_mode":"FULL_DECODE_ONLY"}'
+      --speculative-config '{"method":"dflash","model":"meta-models/Muse-Glimmer-1.5-30B-assistant","revision":"f8417c127ef82fd30337acd210ea2a89c9f9f65c","num_speculative_tokens":15,"draft_sample_method":"probabilistic","enable_adaptive_verification":true,"adaptive_verification_min_batch_size":2,"attention_backend":"TRITON_ATTN"}'

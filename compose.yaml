@@ -28,7 +28,7 @@ x-amd-devices: &amd_devices
 services:
   vllm:
     <<: *amd_devices
-    image: localhost/vllm-fullbuild:${VLLM_VERSION:?set VLLM_VERSION in env/env.fullbuild}
+    image: localhost/vllm-fullbuild:${VLLM_IMAGE_TAG:?set VLLM_IMAGE_TAG in env/env.fullbuild}
     pull_policy: never
     build:
       context: .
@@ -42,11 +42,16 @@ services:
         TORCHVISION_VERSION: ${TORCHVISION_VERSION}
         TORCHAUDIO_VERSION: ${TORCHAUDIO_VERSION}
         TRITON_VERSION: ${TRITON_VERSION}
+        VLLM_REPO: ${VLLM_REPO}
         VLLM_REF: ${VLLM_REF}
         VLLM_VERSION: ${VLLM_VERSION}
         AITER_REF: ${AITER_REF}
         FLASH_ATTN_REF: ${FLASH_ATTN_REF}
     container_name: vllm
+    # This host's Ryzen 9 9900X3D: CPUs 0-5,12-17 are the CCD with 3D V-cache.
+    # On the other CCD the engine's per-step host work runs slower; decode at
+    # four requests drops from ~210 to ~160 tok/s when the scheduler spreads it.
+    cpuset: "0-5,12-17"
     ports:
       - "8000:8000"
     healthcheck:
@@ -62,31 +67,41 @@ services:
     volumes: *vllm_full_cache_volumes
     env_file:
       - env/2xr9700.vllm.common
-      - env/aiter-unified-attention.env
     environment:
+      # RCCL peer-to-peer over PCIe through cuMem memory; legacy HIP IPC fails
+      # on these GPUs. Graph buffer registration breaks CUDA graph capture.
+      - NCCL_CUMEM_ENABLE=1
+      - NCCL_GRAPH_REGISTER=0
+      # vLLM's compile step points Triton's kernel cache at the inductor cache,
+      # by default under /tmp in the container; keep it on the mounted host
+      # cache so compiled kernels survive restarts.
+      - TORCHINDUCTOR_CACHE_DIR=/root/.cache/torchinductor
+      # One hardware queue per process: with HIP's default of several, decode
+      # randomly fell into a ~1.6x slower mode (small kernels and cross-queue
+      # waits slowed) for seconds to hours, e.g. after startup or idle.
       - GPU_MAX_HW_QUEUES=1
-      - NCCL_P2P_DISABLE=1
-      # --chat-template /app/chat-templates/qwen36.jinja
+      # Skip rocprofiler registration: with it, ROCm 10's HSA runtime leaves
+      # one HIP thread per worker polling a signal at 100% of a core, even
+      # idle (ROCm/rocm-systems#12431). rocprofv3 records nothing while set.
+      - HSA_TOOLS_DISABLE_REGISTER=1
+    # A 786,432-token context fits with the DSpark draft at 2048-token prefill
+    # chunks (1024 fits more but prefills 7-10% slower at 8-32K); three draft
+    # tokens are the fastest on two R9700s (the checkpoint's block drafts up to
+    # seven).
     command: >
-      Qwen/Qwen3.8-27B-FP8
-      --tokenizer Qwen/Qwen3.8-27B
-      --served-model-name qwen3.8-27b
-      --limit-mm-per-prompt '{"image": 25, "audio": 0, "video": 0}'
-      --enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3
-      --default-chat-template-kwargs '{"preserve_thinking": true, "reasoning_effort": "low"}'
-      --max-model-len 128000
+      thinkingmachines/Inkling-2-Mini
+      --served-model-name inkling-2-mini
+      --enable-auto-tool-choice --tool-call-parser inkling --reasoning-parser inkling
+      --default-chat-template-kwargs '{"reasoning_effort": "medium"}'
+      --max-model-len 786432
+      --max-num-batched-tokens 2048
+      --max-num-seqs 4
       --enable-prefix-caching
       --enable-prompt-tokens-details
-      --override-generation-config '{"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}'
-      --gpu-memory-utilization 0.93
       --host 0.0.0.0
       --port 8000
-      --dtype auto
-      --max-num-seqs 4
-      --kv-cache-dtype fp8
       -tp 2
-      --attention-backend ROCM_AITER_UNIFIED_ATTN
-      --speculative-config '{"method": "mtp", "num_speculative_tokens": 3, "attention_backend": "ROCM_AITER_UNIFIED_ATTN"}'
+      --speculative-config '{"method": "dspark", "num_speculative_tokens": 3, "draft_sample_method": "probabilistic"}'
 
   ##########
   # tools and dashboards
@@ -98,6 +113,7 @@ services:
     depends_on:
       vllm:
         condition: service_healthy
+        restart: true
     ports:
       - "8001:3000"
     environment:
