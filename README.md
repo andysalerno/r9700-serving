@@ -71,7 +71,7 @@ rebased on 2027-01-01 without changing the ROCm stack:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.34`](https://github.com/ROCm/aiter/commit/012376cd088b9acbcd64067e024da73434197340), the latest release; it needs FlyDSL 0.6.0 |
 | Flash Attention | [`002acd59d115`](https://github.com/ROCm/flash-attention/commit/002acd59d1157adabcbee674b6fb7a08fe0cb449), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`a9f6e9151e33`](https://github.com/andysalerno/vllm/commit/a9f6e9151e33523ae18b53de882c48840ed2e7ae) on `andysalerno/vllm` branch `rdna4-serving`: vLLM main of 2027-01-01 ([`deac4a4f50e7`](https://github.com/vllm-project/vllm/commit/deac4a4f50e71fe4e80bd55021f483d49e33aa2a)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+ga9f6e9151e33.rocm102.gfx1201` |
+| vLLM | [`786f86f6a2de`](https://github.com/andysalerno/vllm/commit/786f86f6a2defbf83c2507a3d5422a92d3d914fe) on `andysalerno/vllm` branch `rdna4-serving`: vLLM main of 2027-01-01 ([`deac4a4f50e7`](https://github.com/vllm-project/vllm/commit/deac4a4f50e71fe4e80bd55021f483d49e33aa2a)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+g786f86f6a2de.rocm102.gfx1201` |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:ba12d799940790af9934ffa6b2ecf0ed50bcc63afb8c31da8fe642a1594b7662` |
 
 ### Updating the fullbuild pins
@@ -175,7 +175,7 @@ Inkling's caches only. Glimmer's compilation caches live separately under
 
 `compose.glimmer.yaml` overrides only the serving arguments and compilation
 cache mounts. The shared vLLM wheel already includes the fork's
-[W8A16 launch settings](https://github.com/andysalerno/vllm/blob/a9f6e9151e33523ae18b53de882c48840ed2e7ae/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py).
+[W8A16 launch settings](https://github.com/andysalerno/vllm/blob/786f86f6a2defbf83c2507a3d5422a92d3d914fe/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py).
 Allow about 39 GB
 of disk for [Syvorai's W8A16 checkpoint](https://huggingface.co/syvorai/Muse-Glimmer-1.5-30B-W8A16/tree/d373267b378cb39deb8f488cea2d5ce89c69e0d1)
 and [Meta's BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
@@ -278,12 +278,20 @@ prefix instead of tokenizing the entire conversation again. This CPU
 cache is separate from GPU KV caching. It can reuse part of a single
 long message for Glimmer's exact tokenizer, not just whole turns.
 The first eight eligible prompts also get a full encode to check the IDs.
+At 128K tokens and above, Glimmer's reasoning parser can recognize a
+fresh assistant turn from the final two IDs instead of decoding the
+prompt again to check for tool calls. Continuations still use the full
+parser. Smaller global attention blocks pipeline four visible KV tiles
+at a time without changing the softmax order. Partial W8A16 prefills use
+narrower tiles to avoid computing padding when the last block would be
+half empty.
 See the [optimization log](benchmarks/glimmer-long-context.md) for longer
 generations, energy use, accuracy checks and rejected variants.
 
 After updating vLLM or Triton, run `just check-glimmer-tiles` with the
-service stopped. It builds the shared image and compares every override
-against the original Triton launch, requiring exact BF16 outputs.
+service stopped. It builds the shared image and compares the exact-shape
+overrides and all five projections at 65-1,023 rows against the original
+Triton launch, requiring exact BF16 outputs.
 
 ## Regression checks
 

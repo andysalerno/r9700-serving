@@ -20,6 +20,11 @@ def compare(m, n, k):
 if __name__ == "__main__":
     assert on_gfx1201(), "Run inside the fullbuild image on an R9700"
     torch.manual_seed(9700)
-    for shape in rdna_w8a16._GLIMMER_TILES:
+    shapes = set(rdna_w8a16._GLIMMER_TILES)
+    # Partial-prefill tiles are selected by row count, not the exact-shape map.
+    shapes.update(
+        (m, n, k) for n, k in rdna_w8a16._GLIMMER_PROJECTIONS for m in range(65, 1024)
+    )
+    for shape in sorted(shapes):
         compare(*shape)
-    print(f"{len(rdna_w8a16._GLIMMER_TILES)} tuned shapes matched stock exactly")
+    print(f"{len(shapes)} Glimmer shapes matched stock exactly")

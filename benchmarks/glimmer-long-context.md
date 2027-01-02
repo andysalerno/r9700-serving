@@ -2,8 +2,9 @@
 
 See the [first image results](#final-shared-image-b70f57068e) for the
 complete length sweep, capacity limits and near-million-token run,
-the [decode follow-up](#2027-01-01-window-and-output-head-tuning), and
-the [prefill and TTFT results](#2027-01-02-prefill-and-time-to-first-token).
+the [decode follow-up](#2027-01-01-window-and-output-head-tuning),
+the [initial TTFT results](#2027-01-02-prefill-and-time-to-first-token)
+and the [latest partial-prefill measurements](#2027-01-02-partial-prefill-and-verification).
 
 Base: llmhost `848c930`, vLLM `250aca6789` (shared RDNA4 image). The
 optimizations now ship on llmhost `main` and the vLLM fork's `rdna4-serving`.
@@ -659,3 +660,145 @@ All 16 concurrent groups reached four running requests. Prompt IDs
 matched across states, not necessarily generated IDs or formatting.
 The new `--short-turns` probe also returned the requested codes and tags
 at 8K, 64K and 256K in both message formats.
+
+## 2027-01-02: partial prefill and verification
+
+Control: llmhost `0ecacc7` / vLLM `a9f6e9151e`. Deployed: `786f86f6a2`.
+No changes to weights, decoder precision, KV representation, the DFlash2
+acceptance rule, scheduler settings or power limits.
+
+The old 512K engine prefill jumped from 172 to 357 ms between **128 and
+129 uncached tokens**. Simply moving the split cutoff would have changed
+the order of floating-point reductions. Instead:
+
+- `31bfc87793` extends the unmasked loop to smaller global attention
+  launches. It clips fully visible tiles to each split, unrolls four
+  iterations for 64-row blocks, and still accumulates one 32-key tile
+  at a time. The 129-row case stays unsplit. All 266 old/new attention
+  comparisons matched exactly, including split partials, ragged and
+  padded batches, shared and separate KV pages, and histories up to
+  1,022 Ki tokens.
+- `13a1987319` narrows tiles on five W8A16 projections when a partial
+  prefill would otherwise waste much of its last tile. At 129 rows,
+  for example, the kernel computes 160 rows instead of 256. It uses
+  the same weights and per-channel scales.
+- `06cb2e39bc` and `786f86f6a2` avoid decoding an entire long prompt
+  to decide whether a tool channel is already open. Glimmer only checks
+  the text after the last `<|start|>assistant`. When the last two IDs
+  decode to exactly that opener with a byte-level decoder, the current
+  turn is empty. All other cases keep the original check.
+
+**Why limit the parser shortcut to 128K+?** At 64K faster parsing made
+four requests more likely to enter one prefill together. That finished
+the group earlier but sometimes delayed the first answers. In 14 warmed
+groups with 531 new tokens each, mean client TTFT went from 1,055 to
+1,083 ms. Retaining the old prompt check at 64K gave 1,040 ms, with
+the last reader at 1,205 vs 1,247 ms on the control. Across 211, 403,
+511, 531 and 800 new tokens, the 511 case was effectively flat
+(1,004 vs 1,015 ms), not a uniform speedup.
+
+**Not shipped:** doubling the attention score tile was slower. An
+experimental sliding-window loop changed some BF16 values. Packing the
+output gate with QKV gained about 1% on short decode, too little to
+justify a separate tensor-parallel quantized loading path.
+
+### Shared image qualification
+
+Inkling and Glimmer both ran image `90d045c8ede8`, built from the
+published SHA without source mounts. All 4,828 W8A16 comparisons against
+default launch settings were exact, including the five projections at
+every partial-prefill size from 65 through 1,023. Both models passed
+streamed tool calls and 4,096-pixel image-cache isolation.
+
+Inkling kept its 786,432-token context and 7.4388 live WikiText perplexity.
+The 36 DSpark same-step cache hits reproduced across four runs. At 8K
+and 64K, the old and new images matched on generated IDs, logprobs and
+answers for the same cold and cached C1 requests. Cold vs cached can
+still differ. On both images, three of four readers hit when the document
+first branched; all four hit on both replays. All 24 tagged C4 answers
+per image were correct. Live C1/C2/C4 rounds took 21.1/30.1/37.3 ms
+vs 21.2/29.8/37.4 ms before.
+
+### Glimmer serving results
+
+Use `python3 benchmarks/glimmer_context.py --tokens 384 --verify
+--short-turns 64 256 512` for the main workloads. Also time fixed-length
+synthetic follow-ups as in the preceding round, without prompt-ID echo.
+The table shows **client milliseconds to first reasoning or content**,
+old -> new, using the median of three C1 samples or the mean of two
+four-reader group averages. Counts are new tokens per request, not the
+total across readers. The matching GPU cache pages stayed the same.
+
+| Ki | C1, 22 | C1, 129 | C1, 211 | C4, 46 | C4, 211 |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 97 -> 97 | 204 -> 180 | 216 -> 210 | 272 -> 254 | 561 -> 512 |
+| 256 | 150 -> 114 | 327 -> 268 | 343 -> 302 | 397 -> 322 | 987 -> 865 |
+| 512 | 233 -> 148 | 530 -> 394 | 547 -> 426 | 580 -> 442 | 1,443 -> 1,180 |
+
+At 512K, 22 new rows took 60 -> 58 ms of engine prefill but time to
+HTTP headers fell from 79 to 12 ms. For 129 new rows engine prefill
+fell from 357 to 298 ms; 128 rows still took only 170 ms. The cliff is
+smaller, not gone. At 64K, C4 with 531 new tokens was noisy: two
+deployed groups averaged 1,084 vs 1,029 ms. Repeating 14 groups on
+the built image gave 1,016 vs 1,055 ms. The adjacent 511-token case
+gave 1,026 vs 1,004 ms (group standard deviations 68 and 73 ms).
+Don't count these as reliable speedups.
+
+For decode, the control is one shared run per size and the new numbers
+are medians of three. C4 counts only simultaneous generation. Combined
+active board power remained about 459 W. Energy excludes the host.
+
+| Ki | C1 tok/s | C4 tok/s | C1 GPU J/token | C4 GPU J/token |
+|---:|---:|---:|---:|---:|
+| 64 | 51.75 -> 51.75 | 174.75 -> 174.31 | 8.87 -> 8.87 | 2.63 -> 2.63 |
+| 256 | 44.86 -> 47.52 | 131.08 -> 140.28 | 9.88 -> 9.66 | 3.50 -> 3.27 |
+| 512 | 41.57 -> 42.65 | 107.50 -> 111.65 | 11.05 -> 10.76 | 4.27 -> 4.11 |
+
+The 256K C1 control had an unusually slow interval and averaged 443 W.
+Use the previous 46.97 tok/s and 9.76 J/token as a more conservative
+comparison. Median C1 gaps fell from 47.12 to 46.40 ms at 256K and
+54.65 to 52.94 ms at 512K. C4 gaps fell from 64.08 to 60.03 ms and
+77.73 to 74.33 ms. With an incoming 8K prefill, the longest pauses
+were effectively unchanged at 913 and 1,375 ms. Cold TTFT was also
+roughly unchanged: 26.2 -> 26.7, 142.6 -> 142.9 and 381.8 -> 381.5 s.
+
+All 45 tagged long follow-ups matched the control's prompt IDs and
+final answers. C1 also matched generated IDs and logprobs in all nine
+cases. With concurrent adaptive verification, four of 36 token streams
+and 20 logprob traces differed; identical answers do **not** imply
+batch-invariant generation. All 15 replays of the original cold retrieval
+at C1 and C4 returned the same final answer; 14 matched every token.
+
+The 1,202,583-token pool and 1,048,576-token request limit are unchanged.
+`--independent --verify --tokens 128 256` hit 262,144 tokens on **each**
+of four simultaneous readers, used 89.1% of the pool, and delivered
+168.6 tok/s at 2.72 GPU J/token vs 163.2 at 2.81 before. All four
+documents and tags passed. In a separate stress run with many branches
+and suffix sweeps before priming the last three documents, the oldest
+inactive prefix missed, so there was no four-way decode overlap. No
+running request was preempted. Capacity for four active histories does
+not guarantee retention of every idle prefix.
+
+### Accuracy checks on the published wheel
+
+- Top-1 IDs and observed-token logprobs matched at all 65,472 standard
+  positions and 64,547 additional positions across 30 prompt lengths
+  including 128-row tile transitions and 2K chunk boundaries.
+- On two document sizes, four callers requested different records and
+  tags. All 56 answers matched the control, covering C1/C4 cold, low
+  (2,048 tokens) and high hits, plus C4 with two high hits, one low
+  hit and one miss. One initial mixed group peaked at three; starting
+  the two longer prefills first verified four simultaneously running.
+  The text-only short-turn probe passed at 8/64/128/256/512 Ki.
+- Greedy GSM8K passed 40/40. The shared-instruction matrix passed
+  160/160 with identical generated IDs and logprobs across the four
+  caller/cache combinations. The prior 14 empty multi-turn responses
+  also reproduced unchanged, including the token and score traces.
+- **Sampling is not batch invariant.** On the same 40 questions, seed
+  42, temperature 1, top-p 0.95 and top-k 64, C1 produced identical
+  token sequences on both images (39/40). Five C4 runs per image gave
+  40/39/40/39/40 on the old image and 39/40/40/39/39 on the new one:
+  198/200 vs 197/200. The same sightseeing question accounted for every
+  miss. These are repeated runs of the same inputs, not independent
+  samples. This does not establish either a systematic accuracy loss
+  or a guarantee of equal sampled answers.
