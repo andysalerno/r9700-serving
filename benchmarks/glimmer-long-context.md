@@ -1,7 +1,9 @@
 # Glimmer 1.5 long-context optimization log
 
-See the [final image results](#final-shared-image-b70f57068e) for the
-complete length sweep, capacity limits and near-million-token run.
+See the [first image results](#final-shared-image-b70f57068e) for the
+complete length sweep, capacity limits and near-million-token run, and
+the [follow-up](#2027-01-01-window-and-output-head-tuning) for the
+next round of decode measurements.
 
 Base: llmhost `848c930`, vLLM `250aca6789` (shared RDNA4 image). The
 optimizations now ship on llmhost `main` and the vLLM fork's `rdna4-serving`.
@@ -434,3 +436,100 @@ chat/code control gave 92.0/236.5 tok/s. The rebuilt server scored 40/40
 both greedy and sampled; don't interpret a one-answer difference from the
 previous sample as an accuracy improvement. Both profiles passed reasoning,
 streamed tools, 4096px image cache separation and retrieval.
+
+## 2027-01-01: window and output-head tuning
+
+Baseline: `d5bf0e2` with vLLM `1c3126f163`. Same R9700 pair at 230 W
+each. Use 384 outputs for the shared-prefix comparison, not the earlier 128:
+
+```sh
+python3 benchmarks/glimmer_context.py --verify --tokens 384 8 64 256 512
+```
+
+### Kernel screens
+
+- **2K sliding windows:** keep the existing unsplit, 32-key softmax tiles,
+  but use three pipeline stages for causal 16-row verification. On a
+  captured four-slot graph, a 64K reader with three empty slots took
+  74 vs 118 us per layer. Four readers with 11/6/9/6 queries took 94 vs
+  119 us at 256K. All 84 synthetic attention comparisons matched the prior
+  BF16 output exactly, including ragged and padded batches, non-aligned
+  page boundaries and NaNs outside the visible window.
+- **Shared W8A16 head:** replayed the target and assistant projections on
+  each GPU. For 15 and 16 rows the 101,024 by 6,656 shard took about
+  1.21 vs 1.35 ms with 16x32x128 tiles and two warps. At 30/32 rows,
+  32x128x64 tiles and four warps took about 1.24 vs 1.37 ms. These
+  are isolated timings, not savings per layer: the head is shared.
+- **Rejected:** splitting just the union of the 16 queries' sliding windows
+  instead of the whole history. It beat the earlier split screen, but
+  changed rounding. Even with lower mean error against FP32 and faster
+  steps, 512K C1 fell from 40.3 to 39.5 tok/s as fewer drafts were
+  accepted. Keep the window reduction order unchanged.
+- **Rejected:** eight RCCL channels. RCCL ignored the configured minimum
+  of 112 on this pair and used two. Eight improved isolated 2,048-row
+  all-reduce from 1.41 to 1.31 ms, but the available KV pool shrank from
+  1,202,583 to 1,182,933 tokens. No communication settings changed.
+- **Rejected:** further full-chunk MLP tiling, unrolling, alternative
+  INT8 conversions and workgroup scheduling. No convincing repeatable
+  gain over the current launches. Rotating buffers larger than Infinity
+  Cache also removed apparent gains for the smaller decoder projections.
+
+### Matched serving comparison
+
+The selected changes are `5e9e34f695` (window pipeline) and `3683ce7c88`
+(shared head). For the first A/B, mount only those two Python files on the
+baseline image. No other flags, weights, caches or power limits changed.
+The rates are tokens/s during overlap, C4 shares the prompt, and the gaps
+are median milliseconds between streamed chunks.
+
+| Ki | C1 before / after | C4 before / after | C1 gap before / after | C4 gap before / after |
+|---:|---:|---:|---:|---:|
+| 8 | 52.32 / 53.97 | 192.38 / 204.84 | 41.83 / 40.54 | 47.20 / 46.10 |
+| 64 | 49.72 / 51.49 | 174.06 / 173.16 | 43.33 / 41.84 | 50.69 / 49.47 |
+| 256 | 45.48 / 46.94 | 131.76 / 134.25 | 48.67 / 47.12 | 65.61 / 64.55 |
+| 512 | 40.34 / 41.54 | 106.22 / 108.69 | 56.26 / 54.71 | 78.90 / 77.72 |
+
+All four C1 token hashes matched. At C4, batching and adaptive verification
+can change acceptance; at 64K it fell from 1.22 to 1.14 accepted drafts
+per round on this pair despite faster steps. The mean of the eight
+overlap power estimates was 458.7 vs 458.8 W across both boards. At 512K
+energy per output token fell from 11.38 to 11.05 J at C1 and 4.32 to
+4.22 J at C4. Cold 512K TTFT was unchanged (397.0 vs 396.9 s).
+
+### Rebuilt shared image: 3683ce7c88
+
+Rebuilt from the published fork with no source mounts. The table uses the
+original image vs the deployed image. To check the 64K C4 dip, repeat
+the cached four-reader phase five times per image on the same primed
+document. Report those medians; other entries are single runs.
+
+| Ki | C1 tok/s before / after | C4 tok/s before / after | C1 GPU J/token before / after | C4 GPU J/token before / after |
+|---:|---:|---:|---:|---:|
+| 8 | 52.32 / 53.92 | 192.38 / 197.52 | 8.78 / 8.51 | 2.38 / 2.32 |
+| 64 | 49.72 / 51.46 | 168.38 / 173.25 | 9.23 / 8.92 | 2.72 / 2.65 |
+| 256 | 45.48 / 46.92 | 131.76 / 132.30 | 10.10 / 9.79 | 3.48 / 3.47 |
+| 512 | 40.34 / 41.55 | 106.22 / 107.80 | 11.38 / 11.05 | 4.32 / 4.26 |
+
+Median C4 gaps fell from 50.83 to 49.54 ms at 64K, 65.61 to 64.23 ms
+at 256K and 78.90 to 77.69 ms at 512K. Treat the 0.4% change in 256K
+C4 throughput as flat. Active board draw remained about 459 W combined;
+the improvement is energy per token, not lower instantaneous power.
+Cold 512K TTFT was 396.9 s. With 8K of new input on the fourth stream,
+the longest existing-reader pauses at 256K/512K were 936/1,420 ms.
+
+The BF16 pool still held 1,202,583 tokens with a 1,048,576 request limit.
+Four independent 256K readers hit 262,144 tokens each, used 89.1% of
+the pool and delivered 165.5 tok/s aggregate in the separate **128-output**
+capacity check. Seven cold retrievals and 20 tagged cached follow-ups
+passed without preemption. All four C1 generation hashes matched the
+old image. Top-1 and observed-token logprobs matched the W8A16 reference
+on 65,472 scored positions. The live 40-question math screen passed greedy
+and sampled.
+
+Short chat/code: 92.7/238.4 to 93.5/240.5 tok/s (C1/C4). For a separate
+`tests/serving.py` speed comparison across UTC midnight, set Glimmer's
+`chat_template_kwargs.current_date` to `2027-01-01` alongside low effort:
+the default date changed C2 acceptance from 1.26 to 1.11. Matching dates
+gave 102.4 vs 101.1 tok/s at C2. Inkling was unchanged at 7.4388 live
+WikiText PPL and 21.2/37.4 ms per round at C1/C4; all 36 DSpark copies
+reproduced. Both profiles passed 4096px image isolation and streamed tools.
