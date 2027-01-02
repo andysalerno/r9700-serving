@@ -1,9 +1,9 @@
 # Glimmer 1.5 long-context optimization log
 
 See the [first image results](#final-shared-image-b70f57068e) for the
-complete length sweep, capacity limits and near-million-token run, and
-the [follow-up](#2027-01-01-window-and-output-head-tuning) for the
-next round of decode measurements.
+complete length sweep, capacity limits and near-million-token run,
+the [decode follow-up](#2027-01-01-window-and-output-head-tuning), and
+the [prefill and TTFT results](#2027-01-02-prefill-and-time-to-first-token).
 
 Base: llmhost `848c930`, vLLM `250aca6789` (shared RDNA4 image). The
 optimizations now ship on llmhost `main` and the vLLM fork's `rdna4-serving`.
@@ -533,3 +533,103 @@ the default date changed C2 acceptance from 1.26 to 1.11. Matching dates
 gave 102.4 vs 101.1 tok/s at C2. Inkling was unchanged at 7.4388 live
 WikiText PPL and 21.2/37.4 ms per round at C1/C4; all 36 DSpark copies
 reproduced. Both profiles passed 4096px image isolation and streamed tools.
+
+## 2027-01-02: prefill and time to first token
+
+Baseline: llmhost `4834f3b`, vLLM `3683ce7c88`. New shared wheel:
+`a9f6e9151e`. Same TP2, Syvorai W8A16 checkpoint, BF16 KV, DFlash2,
+2,048-token budget, 1,024-token competing prefill cap and power limits.
+
+### Where the time went
+
+Cold 512K took about 397 s, of which less than a second was rendering.
+For a **cached** 512K chat with 22 new tokens, the old server spent
+about 580 ms rendering the request and another 323 ms on engine prefill.
+The GPU cache had already hit every complete page. Finer KV boundaries
+wouldn't fix either bottleneck.
+
+- `e0dd780b68`: deferred text chat tokenization now uses vLLM's existing
+  prefix-token cache. Keep the HF path for offsets, truncation, added
+  special tokens, sanitized control tokens and multimodal inputs.
+- `a9f6e9151e`: a long document and an edited question in **one** user
+  message may share no useful chat-template boundary. For Glimmer's
+  exact byte-level pre-tokenizer, index the next single space between
+  ASCII letters every 16,384 characters. The space starts the next
+  pre-token. Only do this with identity normalization, deterministic BPE
+  and no added token containing a space. In a 512K CPU renderer replay
+  this reduced the single-message median from 468 to 17 ms after the
+  first change. The real tokenizer matched whole encodes on 1,500
+  four-thread suffix mutations, including Unicode and added tokens.
+- `0a2aa87e2f`: use split-KV for short causal global prefills on the
+  Glimmer `gfx1201` shape. At 16K+ context allow up to 128 query rows
+  per request and 256 total, reducing 64 segments to 32 or 16 to fit
+  the existing scratch. Leave sliding windows and the non-causal draft
+  path alone. At 512K with 22 new rows, sampled attention MAE vs FP32
+  fell from 0.0002503 to 0.0002110. This changes rounding. Extending
+  the split through 256 rows per request changed draft acceptance on
+  longer suffixes; that broader version did not ship.
+- `f48e26dd91`: for 1K-2K global prefill chunks read fully visible KV
+  tiles without constructing a causal mask. Use the original loop for
+  partial and diagonal tiles. Keeping the original FP32 score addition
+  mattered: an initially faster expression changed BF16 values. The
+  final version matched all 25 comparisons at 2K-512K, including ragged
+  batches and NaNs in unused page tails. At 512K a **single global
+  layer** took 123.7 -> 112.0 ms for 2K queries and 67.2 -> 57.7 ms
+  for 1K. Neither is the whole-model speedup.
+
+### Live shared image
+
+```sh
+python3 benchmarks/glimmer_context.py --tokens 384 --verify --short-turns 8 64 256 512
+```
+
+The original `cold` and `shared` phases include prompt ID echo and time
+the first generated token ID. The cached essay prompts have roughly 210
+uncached tokens, **outside** the new short-prefill band. The following
+are matched single runs, before -> after, in seconds. C4 is the mean
+of four simultaneously submitted requests sharing a primed document.
+
+| Ki | Cold C1 | Cached C1 | Cached C4 | Decode C1 / C4 (tok/s) |
+|---:|---:|---:|---:|---:|
+| 8 | 3.14 -> 3.11 | 0.156 -> 0.155 | 0.382 -> 0.377 | 53.9 / 197.5 -> 54.0 / 204.1 |
+| 64 | 27.19 -> 26.95 | 0.220 -> 0.198 | 0.498 -> 0.472 | 51.5 / 174.1 -> 51.5 / 173.0 |
+| 256 | 146.75 -> 143.02 | 0.595 -> 0.348 | 1.271 -> 0.856 | 46.9 / 132.3 -> 47.0 / 134.1 |
+| 512 | 396.90 -> 381.61 | 1.184 -> 0.579 | 2.379 -> 1.325 | 41.6 / 107.8 -> 41.6 / 109.6 |
+
+`--short-turns` measures the first nonempty reasoning or content chunk
+without requesting prompt IDs. It pads the document to leave a small
+uncached tail and checks the retrieved codes and caller tags. The
+original A/B used synthetic suffixes of the same lengths, two C1 samples
+and one group of four. Times here are means in **milliseconds**:
+
+| Ki | Multi-turn C1 (22 new) | Multi-turn C4 (46 each) | One message C1 (11 new) | One message C4 (35 each) |
+|---:|---:|---:|---:|---:|
+| 8 | 101 -> 98 | 201 -> 200 | 93 -> 89 | 209 -> 208 |
+| 64 | 179 -> 105 | 393 -> 269 | 180 -> 97 | 347 -> 230 |
+| 256 | 619 -> 148 | 952 -> 437 | 568 -> 148 | 918 -> 372 |
+| 512 | 1,073 -> 240 | 1,814 -> 678 | 1,076 -> 232 | 1,774 -> 655 |
+
+At 64K the first multi-turn C4 group took 508 ms, **slower** than the
+old image. The table uses the warmed repeat for that cell. The tagged
+retrieval version averaged 269 ms too. Expect first-use stalls for new
+shapes. At 512K, average C1 multi-turn render and engine prefill fell
+to 8 and 61 ms respectively. Request transfer, queueing and streaming
+still count toward the 240 ms the client sees.
+
+Decode is effectively unchanged: all four C1 output hashes matched,
+and mean combined board power during overlap was 458.8 -> 458.7 W.
+With 8K of new input on the fourth stream, the largest pause on the
+other three fell from 936 to 914 ms at 256K and 1,420 to 1,377 ms at
+512K. Four **independent** 256K histories still occupied 89.1% of
+the 1,202,583-token pool. At 128 outputs they delivered 165.5 -> 163.2
+tok/s with a 65.3 -> 65.1 ms median gap. No preemptions. The request
+limit remains 1,048,576; four independent 512K histories still do not fit.
+
+All seven cold retrievals and 20 tagged cached requests passed. Replaying
+the original cold retrieval at C1 and C4 on each shared prefix gave the
+same final answer 20/20 times; 19/20 generated token sequences matched
+exactly. One 256K concurrent reader differed before the final answer.
+Top-1 and observed logprobs matched on all 65,472 WikiText, code and math
+positions. Inkling on the same image kept 7.4388 live WikiText perplexity
+and reproduced all 36 cached DSpark copies. Both profiles passed streamed
+tools and image cache isolation.

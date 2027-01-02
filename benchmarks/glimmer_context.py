@@ -72,12 +72,12 @@ def document(size, index):
     return "\n".join(parts), codes
 
 
-def chat(doc, suffix, salt, limit, prime=False, started=None):
+def stream(messages, salt, limit, *, ignore_eos=False, token_ids=False, barrier=None):
     body = {
         "model": MODEL,
-        "messages": [{"role": "user", "content": doc + "\n" + suffix}],
+        "messages": messages,
         "max_tokens": limit,
-        "ignore_eos": not prime,
+        "ignore_eos": ignore_eos,
         "cache_salt": salt,
         "chat_template_kwargs": {
             "reasoning_effort": "low",
@@ -87,15 +87,15 @@ def chat(doc, suffix, salt, limit, prime=False, started=None):
         "seed": 9700,
         "stream": True,
         "stream_options": {"include_usage": True},
-        "return_token_ids": True,
+        "return_token_ids": token_ids,
     }
     req = urllib.request.Request(
         args.url + "/v1/chat/completions",
         json.dumps(body).encode(),
         {"Content-Type": "application/json"},
     )
-    tokens, arrivals, content = [], [], []
-    usage = None
+    if barrier:
+        barrier.wait(timeout=30)
     start = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=3600) as response:
@@ -105,18 +105,28 @@ def chat(doc, suffix, salt, limit, prime=False, started=None):
                 event = json.loads(line[6:])
                 if "error" in event:
                     raise RuntimeError(event["error"])
-                if event.get("usage"):
-                    usage = event["usage"]
-                for choice in event["choices"]:
-                    ids = choice.get("token_ids") or []
-                    if ids:
-                        tokens.extend(ids)
-                        arrivals.append((time.monotonic(), len(tokens)))
-                        if started and len(arrivals) == 1:
-                            started.set()
-                    content.append(choice["delta"].get("content") or "")
+                yield start, event
     except urllib.error.HTTPError as exc:
         raise RuntimeError(exc.read()[:500]) from exc
+
+
+def chat(doc, suffix, salt, limit, prime=False, started=None):
+    messages = [{"role": "user", "content": doc + "\n" + suffix}]
+    tokens, arrivals, content = [], [], []
+    usage = None
+    for start, event in stream(
+        messages, salt, limit, ignore_eos=not prime, token_ids=True
+    ):
+        if event.get("usage"):
+            usage = event["usage"]
+        for choice in event["choices"]:
+            ids = choice.get("token_ids") or []
+            if ids:
+                tokens.extend(ids)
+                arrivals.append((time.monotonic(), len(tokens)))
+                if started and len(arrivals) == 1:
+                    started.set()
+            content.append(choice["delta"].get("content") or "")
     if not usage or len(tokens) != usage["completion_tokens"] or not arrivals:
         raise RuntimeError("Incomplete token stream")
     if not prime and len(tokens) != limit:
@@ -134,6 +144,86 @@ def chat(doc, suffix, salt, limit, prime=False, started=None):
 
 def emit(**row):
     print(json.dumps(row), flush=True)
+
+
+def short_turns(size, history):
+    """Time first reasoning/content, without echoing the long prompt's IDs."""
+    doc, salt, _, codes = history
+    # End near a page boundary for the pinned template. Report actual tails:
+    # even short questions can need another partial page of GPU prefill.
+    doc += " day" * (size % 10 + 65)
+    chat(doc, "Use this document for the next questions.", salt, 1, prime=True)
+
+    def ask(i, count, multi_turn, barrier):
+        tag = f"ID{9700 + i}"
+        question = f"Give record {(1, 5, 9, 1)[i]}'s code."
+        if count == 4:
+            question += (
+                f" Start your final answer with the exact label {tag}: followed by "
+                "the requested eight digit verification code and nothing else."
+            )
+        if multi_turn:
+            messages = [
+                {"role": "user", "content": doc},
+                {"role": "assistant", "content": "OK."},
+                {"role": "user", "content": question},
+            ]
+        else:
+            messages = [{"role": "user", "content": doc + "\n" + question}]
+        ttft = usage = None
+        content = []
+        for start, event in stream(messages, salt, 768, barrier=barrier):
+            if event.get("usage"):
+                usage = event["usage"]
+            for choice in event["choices"]:
+                delta = choice["delta"]
+                if ttft is None and (delta.get("reasoning") or delta.get("content")):
+                    ttft = time.monotonic() - start
+                content.append(delta.get("content") or "")
+        if not usage or ttft is None:
+            raise RuntimeError("Incomplete follow-up stream")
+        answer = "".join(content)
+        if re.findall(r"\d{8}", answer) != [codes[i % 3]] or (
+            count == 4 and re.findall(r"ID\d+", answer) != [tag]
+        ):
+            raise RuntimeError(f"Incorrect follow-up for {tag}: {answer[:240]}")
+        hit = usage["prompt_tokens_details"]["cached_tokens"]
+        tail = usage["prompt_tokens"] - hit
+        if hit < size or not 9 <= tail <= 128:
+            raise RuntimeError(f"Expected a short cached follow-up: {hit=}, {tail=}")
+        return round(ttft, 4), tail
+
+    with ThreadPoolExecutor(4) as pool:
+        for multi_turn in (True, False):
+            for count in (1, 4):
+                barrier = threading.Barrier(count)
+                before = metrics()
+                if before["num_requests_running"] or before["num_requests_waiting"]:
+                    raise RuntimeError("Server not idle")
+                jobs = [
+                    pool.submit(ask, i, count, multi_turn, barrier)
+                    for i in range(count)
+                ]
+                peak = 0
+                while any(not job.done() for job in jobs):
+                    peak = max(peak, metrics()["num_requests_running"])
+                    time.sleep(0.05)
+                rows = [job.result() for job in jobs]
+                emit(
+                    size=size,
+                    phase="multi_turn" if multi_turn else "single_message",
+                    c=count,
+                    peak=peak,
+                    ttft=[t for t, _ in rows],
+                    uncached=[n for _, n in rows],
+                )
+                if peak != count or (
+                    metrics()["num_preemptions_total"]
+                    != before["num_preemptions_total"]
+                ):
+                    raise RuntimeError(
+                        "Follow-ups did not run together without preemption"
+                    )
 
 
 def prime(size, index):
@@ -340,6 +430,11 @@ if __name__ == "__main__":
         help="Also overlap three decodes with 8K fresh input on a fourth stream",
     )
     parser.add_argument(
+        "--short-turns",
+        action="store_true",
+        help="Measure text TTFT for short follow-ups on one shared document",
+    )
+    parser.add_argument(
         "sizes", type=int, nargs="+", help="Context lengths in Ki tokens"
     )
     args = parser.parse_args()
@@ -359,6 +454,8 @@ if __name__ == "__main__":
         if args.mixed:
             decode(size, histories, mixed=True)
         hits_ok = not args.verify or verify_hits(size, histories)
+        if args.short_turns:
+            short_turns(size, history)
         if not hits_ok or not all(h[2] for h in histories):
             failed.append(length)
     if failed:

@@ -71,7 +71,7 @@ rebased on 2027-01-01 without changing the ROCm stack:
 | Triton | AMD's `3.9.0+git0a6e13e6.rocm10.2.0`, explicitly pinned to the build required by PyTorch |
 | AITER | [`v0.1.34`](https://github.com/ROCm/aiter/commit/012376cd088b9acbcd64067e024da73434197340), the latest release; it needs FlyDSL 0.6.0 |
 | Flash Attention | [`002acd59d115`](https://github.com/ROCm/flash-attention/commit/002acd59d1157adabcbee674b6fb7a08fe0cb449), the tip of ROCm's `tridao` branch using the Triton AMD backend, not the CK-only release tags |
-| vLLM | [`3683ce7c889e`](https://github.com/andysalerno/vllm/commit/3683ce7c889efe0461082a487c9d9f394823baae) on `andysalerno/vllm` branch `rdna4-serving`: vLLM main of 2027-01-01 ([`deac4a4f50e7`](https://github.com/vllm-project/vllm/commit/deac4a4f50e71fe4e80bd55021f483d49e33aa2a)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+g3683ce7c889e.rocm102.gfx1201` |
+| vLLM | [`a9f6e9151e33`](https://github.com/andysalerno/vllm/commit/a9f6e9151e33523ae18b53de882c48840ed2e7ae) on `andysalerno/vllm` branch `rdna4-serving`: vLLM main of 2027-01-01 ([`deac4a4f50e7`](https://github.com/vllm-project/vllm/commit/deac4a4f50e71fe4e80bd55021f483d49e33aa2a)) plus the fork's [Inkling 2 Mini](#inkling-2-mini) and [Glimmer](#r9700-tuning) changes, packaged as `0.37.0.dev0+ga9f6e9151e33.rocm102.gfx1201` |
 | Chat UI | Latest `ghcr.io/huggingface/chat-ui-db` image, pinned by digest `sha256:ba12d799940790af9934ffa6b2ecf0ed50bcc63afb8c31da8fe642a1594b7662` |
 
 ### Updating the fullbuild pins
@@ -175,7 +175,7 @@ Inkling's caches only. Glimmer's compilation caches live separately under
 
 `compose.glimmer.yaml` overrides only the serving arguments and compilation
 cache mounts. The shared vLLM wheel already includes the fork's
-[W8A16 launch settings](https://github.com/andysalerno/vllm/blob/3683ce7c889efe0461082a487c9d9f394823baae/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py).
+[W8A16 launch settings](https://github.com/andysalerno/vllm/blob/a9f6e9151e33523ae18b53de882c48840ed2e7ae/vllm/model_executor/kernels/linear/mixed_precision/rdna_w8a16.py).
 Allow about 39 GB
 of disk for [Syvorai's W8A16 checkpoint](https://huggingface.co/syvorai/Muse-Glimmer-1.5-30B-W8A16/tree/d373267b378cb39deb8f488cea2d5ce89c69e0d1)
 and [Meta's BF16 DFlash2 assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant/tree/f8417c127ef82fd30337acd210ea2a89c9f9f65c).
@@ -259,8 +259,11 @@ The fork's 16-row Glimmer verification also splits global attention
 across up to 64 KV segments on `gfx1201`, with the active count chosen on
 the GPU. The 2K sliding windows stay unsplit but use a three-stage
 pipeline to load KV during verification. The shared vocabulary projection
-uses smaller K tiles for both the target and assistant. Full 2K global
-prefill chunks share each KV tile across eight query positions. This keeps
+uses smaller K tiles for both the target and assistant. Global 1K-2K
+prefill chunks share each KV tile across eight query positions and skip
+causal masking only on complete tiles visible to every query. Short
+follow-ups (9-128 new rows per request, up to 256 total at 16K+ context)
+reuse the verification scratch space to split global attention. This keeps
 BF16 KV and the 15-token drafter. The fork's
 `adaptive_verification_min_batch_size: 2` keeps full verification for one
 reader and lets vLLM trim the number checked for concurrent readers.
@@ -269,6 +272,12 @@ from 9.3 to 60.1 tok/s for one reader and 30.7 to 138.5 across four
 sharing the prefix. On the longer 384-output benchmark the window and
 head changes raised those rates from 40.3 to 41.6 and 106.2 to 107.8.
 Changes in batch shape and reduction order can change a generated token.
+
+On long text chats, the frontend also reuses token IDs from the common
+prefix instead of tokenizing the entire conversation again. This CPU
+cache is separate from GPU KV caching. It can reuse part of a single
+long message for Glimmer's exact tokenizer, not just whole turns.
+The first eight eligible prompts also get a full encode to check the IDs.
 See the [optimization log](benchmarks/glimmer-long-context.md) for longer
 generations, energy use, accuracy checks and rejected variants.
 
