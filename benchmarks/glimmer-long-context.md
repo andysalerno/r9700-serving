@@ -633,3 +633,29 @@ Top-1 and observed logprobs matched on all 65,472 WikiText, code and math
 positions. Inkling on the same image kept 7.4388 live WikiText perplexity
 and reproduced all 36 cached DSpark copies. Both profiles passed streamed
 tools and image cache isolation.
+
+### Cache and caller isolation
+
+The standard 40-question GSM8K sample passed 40/40 greedy and 40/40
+sampled. A separate greedy comparison put shared arithmetic instructions
+before each question in one user message. C1 and C4, each cold and warm,
+gave 160/160 correct answers. Unique salts forced zero KV hits in the
+cold groups; the warm groups hit 256 tokens. The returned prompt IDs,
+generated IDs and generated-token logprobs matched the cold C1 reference
+in all three other groups. Salts isolate KV, not CPU tokenization.
+
+**Existing multi-turn limitation:** sending those instructions as an
+earlier user message, then assistant `OK.`, then the math question gave
+only 26/40 visible answers in *each* condition. The other 14 finished
+with empty final content. Rerunning the same 40 cold prompts on the
+previous `3683ce7c88` wheel reproduced the exact prompt IDs, generated
+IDs, logprobs and final content, including the 14 empties. This is not a
+new cache regression, and the prefill changes do not fix it.
+
+At 2K, 8K, 16K and 64K, 96/96 retrieval answers contained the right
+caller tag and three codes in the requested order. Cases included two
+hits alongside two misses, two separately salted pairs, and replays.
+All 16 concurrent groups reached four running requests. Prompt IDs
+matched across states, not necessarily generated IDs or formatting.
+The new `--short-turns` probe also returned the requested codes and tags
+at 8K, 64K and 256K in both message formats.
